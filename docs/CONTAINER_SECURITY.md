@@ -1,5 +1,13 @@
 # Container security assessment
 
+## v2.0.3 local verification
+
+Trivy 0.77.0 scanned the Linux/amd64 candidate `sha256:eb5ce1304de812e325a114e609232b963487283d489f674e2452274f540b02a7` using the 2026-12-19 vulnerability database. The image uses Node 24.24.0 and updated Bookworm packages. Trivy reported 213 package/advisory matches, including 9 High and 1 Critical, with no fixes reported for the installed package versions. The release gate for fixable High and Critical findings passed. The Critical match is CVE-2023-45853. Debian documents that Bookworm's zlib does not build the affected MiniZip component. [Debian tracker](https://security-tracker.debian.org/tracker/CVE-2023-45853)
+
+All 18 container entrypoint and demo lifecycle tests passed on disposable storage. A separate network-isolated smoke test confirmed SQLite 3.53.4, private permissions on a newly created database, and restoration of an encrypted synthetic value from a WAL-consistent backup. The release workflow scans its final image independently and stores a CycloneDX SBOM. The local result applies to this candidate digest and scan database. Production digest, network exposure and storage permissions require deployment-side verification.
+
+## October 2026 baseline
+
 Reviewed 2026-10-05 (T-011 baseline / T-012 remediation). Scope: local Linux/amd64 production image, known OS and bundled-library advisories. No production environment or penetration test. Counts are package/advisory matches, not unique exploitable vulnerabilities.
 
 ## Changes verified
@@ -55,7 +63,7 @@ grype docker-archive:"$PWD/.cache/mopay-security/image.tar" -o json \
   --file .cache/mopay-security/report.json
 ```
 
-Install Grype from its official checksum-verified release before this command. Cache/exports/reports are local and ignored by Git/Docker. On this host `/tmp` is RAM-backed: two initial database extractions were killed by OOM; disk-backed cache/TMPDIR solved the failure. Database freshness checks were retained. Exit 0 means the scan completed, not that no advisories were found; inspect the JSON and vendor status. Existing npm CI gates do not run the OS scan; this remains an explicit local verification step.
+Install Grype from its official checksum-verified release before this command. Cache/exports/reports are local and ignored by Git/Docker. On this host `/tmp` is RAM-backed: two initial database extractions were killed by OOM; disk-backed cache/TMPDIR solved the failure. Database freshness checks were retained. Exit 0 means the scan completed, not that no advisories were found; inspect the JSON and vendor status. The commands above document the October local procedure. The v2.0.3 release workflow checks its own final image.
 
 Five entrypoint checks pass: root repairs only disposable tmpfs data and execs as node/PID1; explicit node start; unwritable-directory denial; failure-to-drop-privileges denial; SIGTERM delivery/clean exit. An isolated network-none/read-only/non-root image smoke passed native SQLite, health, PIN denial/login, bounded XLSX import and UI/SW/API headers. No production mounts/data, ports, publishing or deployment were used.
 

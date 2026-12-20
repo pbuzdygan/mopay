@@ -7,6 +7,7 @@ import { Button, Callout, Icon } from "../ui";
 export function EncryptionKeyMismatchModal() {
   const keyMismatch = useAppStore((s) => s.keyMismatch);
   const [confirming, setConfirming] = useState(false);
+  const [pin, setPin] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -14,12 +15,17 @@ export function EncryptionKeyMismatchModal() {
     setLoading(true);
     setError(null);
     try {
+      const session = await Api.verifyPin(pin);
+      sessionStorage.setItem("pin-token", session.sessionToken);
       await Api.encryption.resetData();
+      sessionStorage.removeItem("pin-token");
+      sessionStorage.removeItem("pin-ok");
       window.location.reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Reset failed");
     } finally {
       setLoading(false);
+      setPin("");
       setConfirming(false);
     }
   };
@@ -43,6 +49,7 @@ export function EncryptionKeyMismatchModal() {
         {error && <Callout tone="danger" role="alert"><p>{error}</p></Callout>}
         {confirming && (
           <Callout tone="danger" title="Delete everything?">
+            <label>PIN <input type="password" inputMode="numeric" autoComplete="off" maxLength={8} value={pin} onChange={(event) => setPin(event.target.value)} disabled={loading} /></label>
             <p>Confirm reset: all years, entries, and savings data will be permanently deleted.</p>
           </Callout>
         )}
@@ -54,10 +61,10 @@ export function EncryptionKeyMismatchModal() {
           </Button>
         ) : (
           <>
-            <Button variant="ghost" onClick={() => setConfirming(false)} disabled={loading}>
+            <Button variant="ghost" onClick={() => { setPin(""); setConfirming(false); }} disabled={loading}>
               Cancel
             </Button>
-            <Button variant="danger" onClick={handleReset} loading={loading}>
+            <Button variant="danger" onClick={handleReset} loading={loading} disabled={!/^[0-9]{4,8}$/.test(pin)}>
               {loading ? "Resetting..." : "Confirm reset"}
             </Button>
           </>

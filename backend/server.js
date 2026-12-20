@@ -48,6 +48,7 @@ if (APP_TRUST_PROXY) {
 app.disable('x-powered-by');
 let keyMismatch = false;
 let importInProgress = false;
+let exportInProgress = false;
 let activePinVerifications = 0;
 const auth = createSessionAuth();
 const pinAttemptGuard = createPinAttemptGuard();
@@ -332,7 +333,8 @@ const getYearRow = (yearValue) => {
 };
 
 app.use(browserSecurity);
-app.use(morgan('dev'));
+morgan.token('mopay-route', (req) => req.route?.path || (req.originalUrl.startsWith('/api/') ? '/api' : '/asset'));
+app.use(morgan(':method :mopay-route :status :response-time ms'));
 
 if (CORS_ALLOWED_ORIGINS.length > 0) {
   app.use(
@@ -351,9 +353,9 @@ if (CORS_ALLOWED_ORIGINS.length > 0) {
 
 const PUBLIC_API_PATHS = new Set(['/pin/verify', '/pin/logout', '/meta', '/encryption/status']);
 const LARGE_JSON_API_PATHS = new Set(['/import', '/import/validate']);
-const pinJsonParser = express.json({ limit: '2kb' });
-const standardJsonParser = express.json({ limit: '64kb' });
-const importJsonParser = express.json({ limit: '10mb' });
+const pinJsonParser = express.json({ limit: '2kb', inflate: false });
+const standardJsonParser = express.json({ limit: '64kb', inflate: false });
+const importJsonParser = express.json({ limit: '10mb', inflate: false });
 app.use('/api', (req, res, next) => {
   if (req.path === '/pin/verify') return pinJsonParser(req, res, next);
   if (PUBLIC_API_PATHS.has(req.path)) return next();
@@ -362,9 +364,8 @@ app.use('/api', (req, res, next) => {
     securityAudit.log('AUTH_DENY', {
       ip: req.ip || 'unknown',
       error: authResult.error,
-      path: req.originalUrl,
+      path: '/api',
       method: req.method,
-      userAgent: req.get('user-agent') || '',
     });
     return res.status(401).json({ ok: false, error: authResult.error });
   }
@@ -396,7 +397,6 @@ app.post('/api/pin/verify', async (req,res,next)=>{
       ip,
       reason: guardResult.reason,
       retryAfterSeconds: guardResult.retryAfterSeconds ?? null,
-      userAgent: req.get('user-agent') || '',
     });
     return res.status(429).json({
       ok: false,
@@ -425,7 +425,6 @@ app.post('/api/pin/verify', async (req,res,next)=>{
       securityAudit.log('PIN_VERIFY_BLOCKED', {
         ip,
         reason: 'PIN_VERIFY_BUSY',
-        userAgent: req.get('user-agent') || '',
       });
       return res.status(429).json({
         ok: false,
@@ -445,18 +444,17 @@ app.post('/api/pin/verify', async (req,res,next)=>{
   }
   if (pinMatches) {
     pinAttemptGuard.onSuccess(ip);
-    const sessionToken = auth.createSession(req);
-    securityAudit.log('PIN_VERIFY_SUCCESS', { ip, userAgent: req.get('user-agent') || '' }, 'info');
+    const sessionToken = auth.createSession();
+    securityAudit.log('PIN_VERIFY_SUCCESS', { ip }, 'info');
     return finishWithDelay(() => res.json({ ok: true, sessionToken }));
   }
   const lockInfo = pinAttemptGuard.onFailure(ip);
   securityAudit.log('PIN_VERIFY_FAIL', {
     ip,
-    userAgent: req.get('user-agent') || '',
     lockApplied: lockInfo.lockApplied,
     lockMs: lockInfo.lockMs,
   });
-  securityAudit.trackPinFailure(ip, { userAgent: req.get('user-agent') || '' });
+  securityAudit.trackPinFailure(ip);
   if (lockInfo.lockApplied) {
     const retryAfterSeconds = Math.max(1, Math.ceil(lockInfo.lockMs / 1000));
     res.setHeader('Retry-After', String(retryAfterSeconds));
@@ -1041,6 +1039,11 @@ app.post('/api/export', async (req,res,next)=>{
   if (years.some((year) => !Number.isInteger(year) || year < 1000 || year > 9999)) {
     return res.status(400).json({ error: 'Invalid years' });
   }
+  if (exportInProgress) {
+    res.setHeader('Retry-After', '1');
+    return res.status(429).json({ error: 'EXPORT_BUSY', message: 'Another export is running. Please retry.' });
+  }
+  exportInProgress = true;
   try {
     const wb = await exportYearsToWorkbook([...new Set(years)]);
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -1050,6 +1053,8 @@ app.post('/api/export', async (req,res,next)=>{
   } catch (err) {
     if (!res.headersSent && isSqliteBusyError(err)) return respondSqliteBusy(res);
     return next(err);
+  } finally {
+    exportInProgress = false;
   }
 });
 
@@ -1301,6 +1306,9 @@ app.post('/api/encryption/reset', (req,res)=>{
   if (confirm !== true) {
     return res.status(400).json({ error: 'ConfirmationRequired', message: 'Reset confirmation flag is required.' });
   }
+  if (Date.now() - req.authSession.createdAt > 5 * 60_000) {
+    return res.status(403).json({ error: 'REAUTH_REQUIRED', message: 'Enter the PIN again to reset the database.' });
+  }
   const resetTx = db.transaction(() => {
     db.prepare('DELETE FROM entries').run();
     db.prepare('DELETE FROM savings_items').run();
@@ -1313,6 +1321,7 @@ app.post('/api/encryption/reset', (req,res)=>{
   });
   resetTx();
   keyMismatch = false;
+  auth.revokeAllSessions();
   console.warn('All Mopay data has been deleted after encryption key reset confirmation.');
   res.json({ ok: true });
 });
@@ -1320,6 +1329,9 @@ app.post('/api/encryption/reset', (req,res)=>{
 app.use('/api', (err, _req, res, next) => {
   // A partially streamed XLSX cannot be replaced with a JSON error response.
   if (res.headersSent) return next(err);
+  if (err?.type === 'encoding.unsupported' || err?.type === 'charset.unsupported') {
+    return res.status(415).json({ ok: false, error: 'UNSUPPORTED_ENCODING' });
+  }
   if (err?.type === 'entity.too.large') {
     return res.status(413).json({ ok: false, error: 'PAYLOAD_TOO_LARGE' });
   }

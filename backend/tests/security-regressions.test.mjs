@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { gzipSync } from 'node:zlib';
+import { createSessionAuth } from '../auth.js';
 import { randomBytes, randomInt } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -182,6 +184,33 @@ test('protected changed routes deny anonymous requests before parsing', async ()
   }
   assert.deepEqual(entrySnapshot(), beforeEntries);
   assert.deepEqual(savingsSnapshot(), beforeSavings);
+});
+
+test('active sessions expire at the absolute deadline and can all be revoked', (context) => {
+  context.mock.timers.enable({ apis: ['Date'], now: 0 });
+  const auth = createSessionAuth();
+  const request = (sessionToken) => ({ get: (name) => name === 'x-mopay-session' ? sessionToken : undefined });
+  const old = auth.createSession();
+  context.mock.timers.tick(6 * 60 * 60_000);
+  assert.equal(auth.authorizeRequest(request(old)).ok, true);
+  const recent = auth.createSession();
+  context.mock.timers.tick(6 * 60 * 60_000);
+  assert.equal(auth.authorizeRequest(request(old)).ok, false);
+  assert.equal(auth.authorizeRequest(request(recent)).ok, true);
+  auth.revokeAllSessions();
+  assert.equal(auth.authorizeRequest(request(recent)).ok, false);
+});
+
+test('PIN endpoint rejects compressed request bodies and stays healthy', async () => {
+  const response = await fetch(origin + '/api/pin/verify', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+    body: gzipSync(JSON.stringify({ pin: '0000' })),
+    signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(response.status, 415);
+  assert.equal((await response.json()).error, 'UNSUPPORTED_ENCODING');
+  assert.equal((await request('/health', { auth: false })).status, 200);
 });
 
 test('malformed and bounded export inputs return 400 without terminating backend', async () => {

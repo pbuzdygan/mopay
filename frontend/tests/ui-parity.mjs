@@ -1277,7 +1277,11 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     // A failed reset is shown; success reloads the page (not exercised here).
     api.failNext('POST', /^\/api\/encryption\/reset$/);
     await mismatch.getByRole('button', { name: 'Reset all data and start fresh', exact: true }).click();
-    await mismatch.getByRole('button', { name: 'Confirm reset', exact: true }).click();
+    const confirmReset = mismatch.getByRole('button', { name: 'Confirm reset', exact: true });
+    assert.equal(await confirmReset.isEnabled(), false);
+    await mismatch.getByLabel('PIN', { exact: true }).fill('24681357');
+    await confirmReset.click();
+    w = await expectWrite(api, w, 'POST', '/api/pin/verify', { pin: '24681357' });
     w = await expectWrite(api, w, 'POST', '/api/encryption/reset', { confirm: true });
     await mismatch.getByText('Synthetic failure', { exact: true }).waitFor();
     await mismatch.waitFor();

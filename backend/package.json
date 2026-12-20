@@ -13,17 +13,17 @@
     "better-sqlite3": "^13.0.3",
     "cors": "^2.8.5",
     "exceljs": "^4.4.0",
-    "express": "^4.18.2",
+    "express": "^4.22.3",
     "morgan": "^1.12.1",
-    "unzipper": "0.12.3",
+    "unzipper": "0.12.5",
     "jszip": "^3.10.1",
     "saxes": "^5.0.1"
   },
   "overrides": {
-    "unzipper": "0.12.3",
-    "body-parser": "1.20.6",
+    "unzipper": "0.12.5",
+    "body-parser": "^1.20.9",
     "path-to-regexp": "0.1.13",
-    "qs": "6.16.0",
+    "qs": "^6.16.1",
     "tmp": "0.2.7",
     "uuid": "11.1.1",
     "archiver": {
@@ -32,6 +32,8 @@
     "zip-stream": {
       "archiver-utils": "5.0.2"
     },
-    "brace-expansion": "^2.1.7"
+    "brace-expansion": "^2.1.7",
+    "cross-spawn": "^7.1.1",
+    "glob": "^15.0.9"
   }
 }

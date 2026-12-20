@@ -101,7 +101,7 @@ services:
 
 # MOPAY backend/frontend listens on port 8010 inside the container
     ports:
-      - "8010:8010"
+      - "127.0.0.1:8010:8010"
 
 # Persistent data (if backend writes anything to /data)
     volumes:
@@ -114,8 +114,8 @@ services:
       # Optional storage owner (defaults to 1000:1000):
       # - PUID=1000
       # - PGID=1000
-      - APP_PIN=123456 #PIN 4-8 digits
-      - APP_ENC_KEY=REPLACE_WITH_YOUR_KEY
+      - APP_PIN=${APP_PIN:?Set a private 4-8 digit APP_PIN}
+      - APP_ENC_KEY=${APP_ENC_KEY:?Set APP_ENC_KEY}
       - NODE_ENV=production
       # Use only behind one trusted reverse-proxy hop (for example Nginx Proxy Manager):
       # - APP_TRUST_PROXY=1
@@ -130,6 +130,8 @@ services:
 #      timeout: 5s
 #      retries: 5
 ```
+Set `APP_PIN` and `APP_ENC_KEY` in the Compose environment before starting the service. This example publishes only to the host loopback interface. For remote access, see [proxy and storage hardening](docs/CONFIGURATION.md#proxy-and-storage-hardening).
+
 ### Generate Your APP_ENC_KEY
 
 Result of below command is Your encryption key - store it securely - without it, Your Mopay will not start and Your data will be lost.

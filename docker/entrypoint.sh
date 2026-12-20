@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+umask 077
 
 PUID="${PUID:-1000}"
 PGID="${PGID:-1000}"
