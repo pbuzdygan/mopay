@@ -78,6 +78,8 @@ Below variables let you tune security behavior.
 
 - `APP_SESSION_TTL_SECONDS` (default: `43200`)
   - PIN session idle timeout (sliding expiration in seconds).
+- `APP_SESSION_MAX_AGE_SECONDS` (default: `43200`)
+  - Absolute lifetime of a PIN session, regardless of activity.
 - `APP_SESSION_MAX_ACTIVE` (default: `5000`)
   - Max number of in-memory active sessions before oldest entries are evicted.
 
@@ -110,7 +112,7 @@ Below variables let you tune security behavior.
   - If empty, Mopay does not enable cross-origin API access.
 
 - `SECURITY_WEBHOOK_URL` (default: empty)
-  - Optional webhook endpoint for security alerts.
+  - Optional operator-configured HTTPS endpoint. Requests time out after five seconds, reject redirects and include the source IP. Configure only a trusted recipient.
 - `SECURITY_ALERT_PIN_FAIL_THRESHOLD` (default: `20`)
   - Failed PIN events required to trigger alert.
 - `SECURITY_ALERT_PIN_FAIL_WINDOW_MS` (default: `600000`)
@@ -123,6 +125,12 @@ Below variables let you tune security behavior.
   - Useful when storage is slow or the DB file is temporarily locked.
 
 
+## Proxy and storage hardening
+
+The Compose examples publish to loopback and read credentials from the configured Compose environment. For remote access, terminate TLS at a trusted reverse proxy or use a private network. If the proxy runs in another container, connect it directly through a dedicated Docker network. Prevent direct client access to the backend and have the proxy replace inbound forwarding headers before enabling `APP_TRUST_PROXY`.
+
+Restrict the host directory, database, WAL and backup files to the service identity and approved operators. The entrypoint applies a private umask for files created by the service. Check permissions separately for existing files. Back up SQLite with a consistent database snapshot, including pending WAL changes, and store the encryption key separately. Verify restoration on an isolated copy using the existing key.
+
 ## Optional security configuration example
 
 The quick-start example omits optional settings for readability. Add the relevant entries to its `environment` section after reviewing the descriptions above:
@@ -130,6 +138,7 @@ The quick-start example omits optional settings for readability. Add the relevan
 ```yaml
       # Optional security hardening (v1.5.3+):
       # - APP_SESSION_TTL_SECONDS=43200
+      # - APP_SESSION_MAX_AGE_SECONDS=43200
       # - APP_SESSION_MAX_ACTIVE=5000
       # - APP_PIN_RATE_LIMIT_PER_MIN=12
       # - APP_PIN_RATE_LIMIT_BURST=4

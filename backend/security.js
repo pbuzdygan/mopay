@@ -137,13 +137,21 @@ export function createSecurityAudit({ webhooks = true } = {}) {
   const sendWebhook = async (payload) => {
     if (!webhookUrl) return;
     try {
-      await fetch(webhookUrl, {
+      const destination = new URL(webhookUrl);
+      if (destination.protocol !== 'https:' || destination.username || destination.password) {
+        throw new Error('Invalid webhook destination');
+      }
+      const response = await fetch(destination, {
+        redirect: 'error',
+        signal: AbortSignal.timeout(5000),
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-    } catch (error) {
-      log('SECURITY_ALERT_SEND_FAILED', { error: String(error) }, 'error');
+      await response.body?.cancel();
+      if (!response.ok) log('SECURITY_ALERT_SEND_FAILED', { status: response.status }, 'error');
+    } catch {
+      log('SECURITY_ALERT_SEND_FAILED', {}, 'error');
     }
   };
 

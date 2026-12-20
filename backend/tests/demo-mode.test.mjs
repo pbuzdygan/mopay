@@ -204,3 +204,44 @@ test('unowned database, aliases, corrupt state and failed normal startup fail sa
     await assert.rejects(start(root, 'true'), /Active demo database is missing/);
   } finally { if (app) await app.stop(); await fs.rm(root, { recursive: true, force: true }); }
 });
+
+test('key mismatch reset requires a session and confirmation and revokes existing sessions', async () => {
+  const { root, config } = await fixture();
+  await prepare(root);
+  let app;
+  try {
+    app = await start(root, 'false');
+    const original = await login(app, normalPin);
+    const seed = await fetch(app.origin + '/api/years', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Mopay-Session': original.sessionToken },
+      body: JSON.stringify({ year: 2020 }),
+    });
+    assert.equal(seed.status, 200);
+    await app.stop();
+
+    app = await start(root, 'false', { APP_ENC_KEY: randomBytes(32).toString('base64') });
+    const first = await login(app, normalPin);
+    const second = await login(app, normalPin);
+    assert.equal(first.status, 200);
+    assert.equal(second.status, 200);
+    const reset = (token, confirm) => fetch(app.origin + '/api/encryption/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(token && { 'X-Mopay-Session': token }) },
+      body: JSON.stringify({ confirm }),
+    });
+    assert.equal((await reset(undefined, true)).status, 401);
+    assert.equal((await reset(first.sessionToken, false)).status, 400);
+    assert.equal(snapshot(config.normalFile).years.length, 1);
+    assert.equal((await reset(first.sessionToken, true)).status, 200);
+    assert.equal(snapshot(config.normalFile).years.length, 0);
+    for (const token of [first.sessionToken, second.sessionToken]) {
+      const response = await fetch(app.origin + '/api/years', { headers: { 'X-Mopay-Session': token } });
+      assert.equal(response.status, 401);
+    }
+    assert.equal((await login(app, normalPin)).status, 200);
+  } finally {
+    if (app) await app.stop();
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});

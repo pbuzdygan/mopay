@@ -8,7 +8,7 @@ services:
 
 # MOPAY backend/frontend listens on port 8010 inside the container
     ports:
-      - "8010:8010"
+      - "127.0.0.1:8010:8010"
 
 # Persistent data (if backend writes anything to /data)
     volumes:
@@ -23,8 +23,8 @@ services:
       # Optional storage owner (defaults to 1000:1000):
       # - PUID=1000
       # - PGID=1000
-      - APP_PIN=123456 #PIN 4-8 digits
-      - APP_ENC_KEY=YOUR_ENC_KEY_HERE
+      - APP_PIN=${APP_PIN:?Set a private 4-8 digit APP_PIN}
+      - APP_ENC_KEY=${APP_ENC_KEY:?Set APP_ENC_KEY}
       - NODE_ENV=production
       # Use only behind one trusted reverse-proxy hop (for example Nginx Proxy Manager):
       # - APP_TRUST_PROXY=1

@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.0.3
+
+### Improvements
+
+- Updated both image stages to Node.js 24.24.0 on Debian Bookworm.
+- Concurrent XLSX exports now return a retryable response while a workbook is being generated.
+
+### Bug Fixes
+
+- Unsupported JSON request encodings now return HTTP 415.
+
+### New Features
+
+- Added a weekly dependency audit and generation of a CycloneDX SBOM for release images.
+
+### Security
+
+- Updated Express, the JSON and XLSX parsing dependencies, and the frontend build toolchain. The API accepts uncompressed JSON.
+- Added a maximum session lifetime, a fresh PIN prompt for database reset, and session revocation after a reset.
+- Reduced security-log metadata and added an HTTPS requirement, a timeout and redirect protection for security webhooks.
+- Compose examples bind to loopback and require operator-provided credentials. New files created by the container use a restrictive umask.
+- Release publication checks the finished image for fixable High and Critical vulnerabilities.
+
+### Upgrade Notes
+
+- Set `APP_PIN` and `APP_ENC_KEY` through the Compose environment. Keep the existing key when upgrading an existing database. For remote access, configure a trusted HTTPS proxy or private network explicitly.
+- Existing database schema and key format are compatible. Back up the database before replacing the image.
+
 ## v2.0.2
 
 XLSX import fixes. Data, database, encryption, configuration, Docker setup and the template layout are unchanged; no migration is required.

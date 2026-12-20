@@ -25,6 +25,7 @@ function readPositiveNumberEnv(key, fallback) {
 
 export function createSessionAuth() {
   const ttlMs = readPositiveNumberEnv('APP_SESSION_TTL_SECONDS', DEFAULT_TTL_SECONDS) * 1000;
+  const maxAgeMs = readPositiveNumberEnv('APP_SESSION_MAX_AGE_SECONDS', DEFAULT_TTL_SECONDS) * 1000;
   const maxSessions = readPositiveNumberEnv('APP_SESSION_MAX_ACTIVE', 5000);
   const sessions = new Map();
   let nextCleanupAt = 0;
@@ -37,19 +38,16 @@ export function createSessionAuth() {
     nextCleanupAt = now + 60_000;
   };
 
-  const createSession = (req) => {
+  const createSession = () => {
     cleanup();
     if (sessions.size >= maxSessions) {
       const oldest = sessions.entries().next().value?.[0];
       if (oldest) sessions.delete(oldest);
     }
     const token = crypto.randomBytes(32).toString('base64url');
-    sessions.set(token, {
-      createdAt: Date.now(),
-      expiresAt: Date.now() + ttlMs,
-      ip: req.ip,
-      userAgent: req.get('user-agent') || '',
-    });
+    const createdAt = Date.now();
+    const deadline = createdAt + maxAgeMs;
+    sessions.set(token, { createdAt, deadline, expiresAt: Math.min(createdAt + ttlMs, deadline) });
     return token;
   };
 
@@ -72,7 +70,7 @@ export function createSessionAuth() {
       sessions.delete(token);
       return { ok: false, error: 'AUTH_EXPIRED', token };
     }
-    session.expiresAt = Date.now() + ttlMs;
+    session.expiresAt = Math.min(Date.now() + ttlMs, session.deadline);
     return { ok: true, token, session };
   };
 
@@ -88,6 +86,7 @@ export function createSessionAuth() {
   return {
     createSession,
     revokeSession,
+    revokeAllSessions: () => sessions.clear(),
     requireSession,
     authorizeRequest,
     getTokenFromRequest: parseSessionToken,
