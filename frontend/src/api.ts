@@ -47,7 +47,12 @@ export const Api = {
   meta: () => api('/api/meta'),
   verifyPin: (pin: string) => api('/api/pin/verify', { method: 'POST', body: JSON.stringify({ pin }) }),
   logoutPin: () => api('/api/pin/logout', { method: 'POST', body: JSON.stringify({}) }),
-  years: { list: () => api('/api/years'), exists: () => api('/api/years/exists'), add: (year: number) => api('/api/years', { method: 'POST', body: JSON.stringify({ year }) }), remove: (years: number[]) => api('/api/years', { method: 'DELETE', body: JSON.stringify({ years }) }) },
+  years: {
+    list: () => api('/api/years'),
+    exists: () => api('/api/years/exists'),
+    add: (year: number, basedOnYear?: number) => api('/api/years', { method: 'POST', body: JSON.stringify({ year, basedOnYear }) }),
+    remove: (years: number[]) => api('/api/years', { method: 'DELETE', body: JSON.stringify({ years }) }),
+  },
   entries: {
     list: (type: 'income'|'expense', year: number) => api(`/api/entries?type=${type}&year=${year}`),
     add: (payload: { type: 'income'|'expense'; year: number; name: string; groupId?: number | null }) => api('/api/entries', { method: 'POST', body: JSON.stringify(payload) }),

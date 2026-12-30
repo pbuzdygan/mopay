@@ -58,6 +58,8 @@ a.prefs-state { text-decoration: underline; text-underline-offset: 2px; }
 .prefs-inline-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-8) var(--sp-12); }
 .prefs-inline-form .ui-field { flex: 0 1 260px; }
 .prefs-inline-form .prefs-year-input { flex: 0 0 120px; }
+.prefs-inline-form .prefs-base-year { flex: 0 0 148px; }
+.prefs-year-preview { flex: 1 0 100%; margin: 0; font-size: var(--fs-small); color: var(--text-2); }
 .prefs-message { flex: 1 0 100%; margin: 0; font-size: var(--fs-small); font-weight: var(--fw-medium); }
 .prefs-message.is-success { color: var(--success); }
 .prefs-message.is-danger { color: var(--danger); }

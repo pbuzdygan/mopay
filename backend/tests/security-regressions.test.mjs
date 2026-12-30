@@ -520,6 +520,74 @@ test('normal import, duplicate handling, selection and explicit overwrite remain
   assert.deepEqual(entrySnapshot(), afterOverwrite);
 });
 
+test('year creation can copy ledger structure atomically with blank months and fresh IDs', async () => {
+  const addYear = (body, options) => json('/api/years', { method: 'POST', body, ...options });
+  const ledger = async (year, type) => ({
+    groups: (await json(`/api/entry-groups?year=${year}&type=${type}`)).body.groups,
+    entries: (await json(`/api/entries?year=${year}&type=${type}`)).body.entries,
+  });
+  await create('/api/years', { year: 2040 });
+  for (const type of ['expense', 'income']) {
+    assert.deepEqual(await ledger(2040, type), { groups: [], entries: [] });
+    const groupId = await create('/api/entry-groups', { year: 2040, type, name: 'Monthly' });
+    await create('/api/entry-groups', { year: 2040, type, name: 'Occasional' });
+    const id = await create('/api/entries', { year: 2040, type, name: 'Regular', groupId });
+    assert.equal((await json(`/api/entries/${id}`, {
+      method: 'PATCH', body: { Jan: 123, Dec: -456, comment: 'Synthetic comment' },
+    })).status, 200);
+    await create('/api/tags', { entryId: id, month: 'Jan', color: 'green', text: 'Synthetic tag note' });
+    await create('/api/entries', { year: 2040, type, name: 'Miscellaneous' });
+  }
+  await create('/api/savings', { year: 2040, name: 'Synthetic goal', targetValue: 100 });
+
+  const payload = { year: 2041, basedOnYear: 2040 };
+  assert.equal((await addYear(payload, { auth: false })).status, 401);
+  for (const basedOnYear of [null, '2040', 2040.5, {}, 10000]) {
+    assert.equal((await addYear({ ...payload, basedOnYear })).status, 400);
+  }
+  assert.equal((await addYear({ ...payload, basedOnYear: 2099 })).status, 404);
+  const snapshot = () => ({
+    years: db.prepare('SELECT * FROM years ORDER BY id').all(),
+    groups: db.prepare('SELECT * FROM entry_groups ORDER BY id').all(),
+    entries: entrySnapshot(),
+  });
+  const before = snapshot();
+  db.exec(`CREATE TRIGGER reject_blank_fixture_entry BEFORE INSERT ON entries
+           WHEN NEW.Jan IS NULL AND NEW.name = 'Miscellaneous'
+           BEGIN SELECT RAISE(ABORT, 'Synthetic copy failure'); END`);
+  try {
+    assert.equal((await addYear(payload)).status, 500);
+    assert.deepEqual(snapshot(), before, 'A partial copy rolls back the year, groups and entries');
+  } finally {
+    db.exec('DROP TRIGGER reject_blank_fixture_entry');
+  }
+
+  assert.equal((await addYear(payload)).status, 200);
+  const copied = snapshot();
+  assert.equal((await addYear(payload)).status, 409);
+  assert.deepEqual(snapshot(), copied);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Decm'];
+  for (const type of ['expense', 'income']) {
+    const source = await ledger(2040, type);
+    const target = await ledger(2041, type);
+    assert.deepEqual(target.groups.map(({ id, ...fields }) => fields), source.groups.map(({ id, ...fields }) => fields));
+    const groupIds = new Map(source.groups.map((group, index) => {
+      assert.notEqual(group.id, target.groups[index].id);
+      return [group.id, target.groups[index].id];
+    }));
+    assert.equal(source.entries[0].Jan, 123);
+    assert.equal(source.entries[0].Decm, -456);
+    assert.equal(source.entries[0].comment, 'Synthetic comment');
+    assert.deepEqual(target.entries.map(({ id, ...fields }) => fields), source.entries.map(({ id, groupId, ...fields }, index) => {
+      assert.notEqual(id, target.entries[index].id);
+      return { ...fields, groupId: groupIds.get(groupId) ?? null, ...Object.fromEntries(months.map(month => [month, null])) };
+    }));
+  }
+  assert.equal((await json('/api/tags?year=2040')).body.tags.length, 2);
+  assert.deepEqual((await json('/api/tags?year=2041')).body.tags, []);
+  assert.deepEqual((await json('/api/savings?year=2041')).body.goals, []);
+});
+
 test('browser security headers cover healthy, denied, malformed and static responses', async () => {
   const { browserSecurityHeaders } = await import('../browserSecurity.js');
   await fs.mkdir(path.join(root, 'public'), { recursive: true });

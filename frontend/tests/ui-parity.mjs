@@ -635,6 +635,13 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await ui.showMonth(page, 'Feb');
     assert.equal(await page.getByText('Synthetic note', { exact: true }).count(), 1);
     assert.equal(await ui.cellNote(page, 'Groceries', 'Feb'), 'Synthetic note');
+    const tagBar = await page.locator(context.mobile ? '.mlist-item.is-tagged' : '.ledger-cell.is-tagged').evaluate(cell => {
+      const style = getComputedStyle(cell, '::before');
+      return { left: parseFloat(style.left), right: parseFloat(style.right), width: parseFloat(style.width) };
+    });
+    assert.equal(tagBar.width, 3);
+    assert.equal(tagBar.right, context.mobile ? 0 : 2);
+    assert.ok(tagBar.left > tagBar.right, 'The tag bar sits at the right edge');
     await ui.showMonth(page, 'Jan');
     assert.equal(await ui.cellNote(page, 'Groceries', 'Jan'), null);
     await ui.selectCell(page, 'Rent', 'Mar');
@@ -975,7 +982,9 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await ui.openSettings(page);
     const years = await ui.showSettingsSection(page, 'Years');
     const year = years.getByRole('textbox', { name: 'Year' });
+    const baseYear = years.getByRole('combobox', { name: 'Based on year' });
     const add = years.getByRole('button', { name: 'Add year', exact: true });
+    assert.equal(await baseYear.inputValue(), '');
     // Only digits, exactly four.
     await year.fill('20a7');
     assert.equal(await year.inputValue(), '207');
@@ -1034,6 +1043,17 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await ui.selectYear(page, 2026);
     assert.equal(await danger.getByRole('checkbox', { name: '2026 working year', exact: true }).isDisabled(), true);
     assert.equal(await danger.getByRole('checkbox', { name: '2027', exact: true }).isDisabled(), false);
+
+    await ui.showSettingsSection(page, 'Years');
+    await year.fill('2028');
+    await baseYear.selectOption('2026');
+    await years.getByText(/^Create 2028 based on 2026\./).waitFor();
+    await screenshot(page, `${label.replace(' ', '-')}-create-year-from-existing`);
+    await add.click();
+    w = await expectWrite(api, w, 'POST', '/api/years', { year: 2028, basedOnYear: 2026 });
+    await years.getByText('Year 2028 added and selected as the working year.', { exact: true }).waitFor();
+    assert.equal(await baseYear.inputValue(), '');
+    assert.equal(await ui.workingYear(page), 'Working year 2028');
     assert.deepEqual(errors, []);
   }));
 

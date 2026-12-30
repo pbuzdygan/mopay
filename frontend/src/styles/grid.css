@@ -146,7 +146,7 @@ table.ledger {
 .ledger-cell.is-tagged::before {
   content: "";
   position: absolute;
-  left: 3px;
+  right: 2px;
   top: 8px;
   bottom: 8px;
   width: 3px;
@@ -154,6 +154,7 @@ table.ledger {
   background: var(--tag-c);
   pointer-events: none;
 }
+.ledger-cell.is-tagged .ledger-value { padding-right: calc(var(--cell-pad) + 4px); }
 .ledger-cell.has-note::after {
   content: "";
   position: absolute;

@@ -1,10 +1,10 @@
 import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Api } from '../../api';
+import { Api, ApiError } from '../../api';
 import { useAppStore, type ThemeMode } from '../../store';
 import { buildReleaseInfo, formatVersionLabel, REPO_SLUG } from '../../utils/release';
 import { useShellActions, useYears } from '../shell/useShell';
-import { Button, Callout, Icon, Input, Segmented, Switch } from '../ui';
+import { Button, Callout, Icon, Input, Segmented, Select, Switch } from '../ui';
 import { KeyboardShortcuts } from './KeyboardShortcuts';
 
 // Settings page (plan Phase 7, D7: view state, not a persisted tab). Replaces
@@ -172,14 +172,16 @@ function YearsSection() {
   const qc = useQueryClient();
   const { years } = useYears();
   const [draft, setDraft] = useState('');
+  const [baseYear, setBaseYear] = useState('');
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<null | { tone: 'success' | 'danger'; text: string }>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const hasValidYear = /^[1-9]\d{3}$/.test(draft);
 
   async function add(event: FormEvent) {
     event.preventDefault();
     const year = Number(draft);
-    if (draft.length !== 4 || !Number.isInteger(year) || busy) return;
+    if (!hasValidYear || busy) return;
     if (years.includes(year)) {
       setMessage({ tone: 'danger', text: `Year ${year} already exists.` });
       return;
@@ -187,17 +189,30 @@ function YearsSection() {
     setBusy(true);
     setMessage(null);
     try {
-      await Api.years.add(year);
-    } catch {
-      setMessage({ tone: 'danger', text: `Could not add ${year}. Try again.` });
+      await Api.years.add(year, baseYear ? Number(baseYear) : undefined);
+    } catch (error) {
+      let text = `Could not add ${year}. Try again.`;
+      if (error instanceof ApiError && error.status === 404 && baseYear) {
+        text = `Source year ${baseYear} is no longer available. Choose another year or start empty.`;
+      } else if (error instanceof ApiError && error.status === 409 && error.body?.error === 'Year already in database') {
+        text = `Year ${year} already exists.`;
+      }
+      setMessage({ tone: 'danger', text });
       setBusy(false);
       return;
     }
+    // A previously deleted year can still have cached ledger or savings queries.
+    qc.removeQueries({
+      predicate: ({ queryKey: [kind, typeOrYear, ledgerYear] }) =>
+        ((kind === 'entries' || kind === 'entry-groups') && ledgerYear === year) ||
+        ((kind === 'tags' || kind === 'savings') && typeOrYear === year),
+    });
     // F29 fix: refresh the year list before switching, otherwise the year
     // guard sees an unknown year and switches back (Phase 0 finding).
     await qc.refetchQueries({ queryKey: ['years'] });
     setYear(year);
     setDraft('');
+    setBaseYear('');
     setBusy(false);
     setMessage({ tone: 'success', text: `Year ${year} added and selected as the working year.` });
     inputRef.current?.focus();
@@ -221,13 +236,35 @@ function YearsSection() {
                 placeholder="YYYY"
                 maxLength={4}
                 value={draft}
+                readOnly={busy}
                 className="prefs-year-input"
                 onChange={(event) => {
                   setDraft(event.target.value.replace(/[^0-9]/g, ''));
                   setMessage(null);
                 }}
               />
-              <Button type="submit" variant="primary" icon="square-plus" disabled={draft.length !== 4} loading={busy}>Add year</Button>
+              {years.length > 0 && (
+                <Select
+                  label="Based on year"
+                  className="prefs-base-year"
+                  value={baseYear}
+                  disabled={busy}
+                  onChange={(event) => {
+                    setBaseYear(event.target.value);
+                    setMessage(null);
+                  }}
+                >
+                  <option value="">Empty year</option>
+                  {[...years].reverse().map((year) => <option key={year} value={year}>{year}</option>)}
+                </Select>
+              )}
+              <Button type="submit" variant="primary" icon="square-plus" disabled={!hasValidYear} loading={busy}>Add year</Button>
+              {baseYear && (
+                <p className="prefs-year-preview">
+                  {hasValidYear ? `Create ${draft} based on ${baseYear}.` : `Use ${baseYear} as the starting point.`}
+                  {' Copies expense and income groups, entries and comments. Amounts, tags and savings start empty.'}
+                </p>
+              )}
               {message && (
                 <p className={`prefs-message is-${message.tone}`} role={message.tone === 'danger' ? 'alert' : 'status'}>{message.text}</p>
               )}

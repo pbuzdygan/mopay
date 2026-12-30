@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.0.4
+
+### New Features
+
+- In Settings → Years → Create year, choose **Based on year** to copy Income and Expense entries, groups, comments and ordering from an existing year. Monthly amounts, tags and savings start empty. **Empty year** remains the default, and the new year becomes the working year.
+
+### Improvements
+
+- Tag colour markers now sit on the right edge of month cells in the desktop grid and rows in the mobile month list, closer to the amount they mark.
+
 ## v2.0.3
 
 ### Improvements

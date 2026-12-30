@@ -477,6 +477,37 @@ app.post('/api/pin/logout', (req, res) => {
 });
 
 // Years
+const createYear = db.transaction((year, basedOnYear) => {
+  const source = basedOnYear === undefined ? null : getYearRow(basedOnYear);
+  if (basedOnYear !== undefined && !source) return 'source-not-found';
+
+  const result = db.prepare('INSERT INTO years(year) VALUES (?) ON CONFLICT(year) DO NOTHING').run(year);
+  if (result.changes === 0) return 'duplicate';
+  if (!source) return 'created';
+
+  const yearId = result.lastInsertRowid;
+  const groupIds = new Map();
+  const groups = db.prepare('SELECT id, type, name, sort_index FROM entry_groups WHERE year_id=? ORDER BY id').all(source.id);
+  const insertGroup = db.prepare('INSERT INTO entry_groups(type, name, year_id, sort_index) VALUES (?, ?, ?, ?)');
+  for (const group of groups) {
+    const newGroup = insertGroup.run(group.type, group.name, yearId, group.sort_index);
+    groupIds.set(group.id, newGroup.lastInsertRowid);
+  }
+
+  // The schema defaults months to zero, so insert NULL for a blank ledger.
+  const monthColumns = MONTH_COLUMNS.map((column) => `"${column}"`).join(', ');
+  const blankMonths = MONTH_COLUMNS.map(() => 'NULL').join(', ');
+  const insertEntry = db.prepare(
+    `INSERT INTO entries(type, name, year_id, group_id, comment, sort_index, ${monthColumns})
+     VALUES (?, ?, ?, ?, ?, ?, ${blankMonths})`
+  );
+  const entries = db.prepare('SELECT type, name, group_id, comment, sort_index FROM entries WHERE year_id=? ORDER BY id').all(source.id);
+  for (const entry of entries) {
+    insertEntry.run(entry.type, entry.name, yearId, groupIds.get(entry.group_id) ?? null, entry.comment, entry.sort_index);
+  }
+  return 'created';
+});
+
 app.get('/api/years', (req,res)=>{
   if (guardKeyMismatch(res)) return;
   const years = db.prepare('SELECT year FROM years ORDER BY year ASC').all().map(r=>r.year);
@@ -489,13 +520,18 @@ app.get('/api/years/exists', (req,res)=>{
 });
 app.post('/api/years', (req,res)=>{
   if (guardKeyMismatch(res)) return;
-  const { year } = req.body;
+  const { year, basedOnYear } = req.body || {};
   if (!Number.isInteger(year) || String(year).length !== 4) return res.status(400).json({ error: 'Invalid year' });
+  if (basedOnYear !== undefined && (!Number.isInteger(basedOnYear) || String(basedOnYear).length !== 4)) {
+    return res.status(400).json({ error: 'Invalid source year' });
+  }
   try {
-    db.prepare('INSERT INTO years(year) VALUES (?)').run(year);
+    const result = createYear.immediate(year, basedOnYear);
+    if (result === 'source-not-found') return res.status(404).json({ error: 'Source year not found' });
+    if (result === 'duplicate') return res.status(409).json({ error: 'Year already in database' });
     res.json({ ok: true });
   } catch (e) {
-    if (String(e).includes('UNIQUE')) return res.status(409).json({ error: 'Year already in database' });
+    if (isSqliteBusyError(e)) return respondSqliteBusy(res);
     throw e;
   }
 });
