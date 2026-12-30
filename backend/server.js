@@ -240,6 +240,9 @@ if (!keyMismatch) {
 }
 
 const MONTH_COLUMNS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const MONTH_COLUMNS_SQL = MONTH_COLUMNS.map((column) => `"${column}"`).join(', ');
+// The schema defaults months to zero, so insert NULL for a blank ledger.
+const BLANK_MONTHS_SQL = MONTH_COLUMNS.map(() => 'NULL').join(', ');
 const TAG_COLORS = new Set(['none', 'grey', 'green', 'orange', 'red']);
 const MONTH_COLUMN_SET = new Set(MONTH_COLUMNS);
 const ENTRY_NAME_MAX_LEN = 80;
@@ -494,12 +497,9 @@ const createYear = db.transaction((year, basedOnYear) => {
     groupIds.set(group.id, newGroup.lastInsertRowid);
   }
 
-  // The schema defaults months to zero, so insert NULL for a blank ledger.
-  const monthColumns = MONTH_COLUMNS.map((column) => `"${column}"`).join(', ');
-  const blankMonths = MONTH_COLUMNS.map(() => 'NULL').join(', ');
   const insertEntry = db.prepare(
-    `INSERT INTO entries(type, name, year_id, group_id, comment, sort_index, ${monthColumns})
-     VALUES (?, ?, ?, ?, ?, ?, ${blankMonths})`
+    `INSERT INTO entries(type, name, year_id, group_id, comment, sort_index, ${MONTH_COLUMNS_SQL})
+     VALUES (?, ?, ?, ?, ?, ?, ${BLANK_MONTHS_SQL})`
   );
   const entries = db.prepare('SELECT type, name, group_id, comment, sort_index FROM entries WHERE year_id=? ORDER BY id').all(source.id);
   for (const entry of entries) {
@@ -727,13 +727,11 @@ app.post('/api/entries', (req,res)=>{
           .prepare('SELECT COALESCE(MAX(sort_index),0) mx FROM entries WHERE year_id=? AND type=? AND group_id=?')
           .get(yr.id, type, normalizedGroupId);
   const mx = mxRow?.mx ?? 0;
-  const monthColumnsSql = MONTH_COLUMNS.map((col) => (col === 'Dec' ? '"Dec"' : col)).join(', ');
-  const monthPlaceholders = MONTH_COLUMNS.map(() => '?').join(', ');
-  const zeroValues = MONTH_COLUMNS.map(() => encryptNumber(0));
   const stmt = db.prepare(
-    `INSERT INTO entries(type,name,year_id,group_id,sort_index,${monthColumnsSql}) VALUES (?,?,?,?,?,${monthPlaceholders})`
+    `INSERT INTO entries(type, name, year_id, group_id, sort_index, ${MONTH_COLUMNS_SQL})
+     VALUES (?, ?, ?, ?, ?, ${BLANK_MONTHS_SQL})`
   );
-  const info = stmt.run(type, normalizedNameResult.value, yr.id, normalizedGroupId, Number(mx) + 1, ...zeroValues);
+  const info = stmt.run(type, normalizedNameResult.value, yr.id, normalizedGroupId, Number(mx) + 1);
   res.json({ ok: true, id: info.lastInsertRowid });
 });
 
@@ -1213,10 +1211,9 @@ app.post('/api/import', async (req,res)=>{
         }
         if (!yearRow) throw new Error('YEAR_CREATE_FAILED');
 
-        const monthColumnsSql = MONTH_COLUMNS.map((col) => (col === 'Dec' ? '"Dec"' : col)).join(', ');
         const monthPlaceholders = MONTH_COLUMNS.map(() => '?').join(', ');
         const insertEntry = db.prepare(
-          `INSERT INTO entries(type,name,year_id,group_id,comment,${monthColumnsSql},sort_index)
+          `INSERT INTO entries(type,name,year_id,group_id,comment,${MONTH_COLUMNS_SQL},sort_index)
            VALUES (?,?,?,?, ?, ${monthPlaceholders}, ?)`
         );
         const insertTag = db.prepare(

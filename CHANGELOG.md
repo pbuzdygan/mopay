@@ -8,6 +8,7 @@
 
 ### Improvements
 
+- New Income and Expense entries start with blank months. Clearing a monthly amount restores the dash and excludes that month from the entry average. An explicitly entered zero counts towards the average.
 - Tag colour markers now sit on the right edge of month cells in the desktop grid and rows in the mobile month list, closer to the amount they mark.
 
 ## v2.0.3

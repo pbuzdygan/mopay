@@ -355,12 +355,27 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await input.press('Enter');
     w = await expectWrite(api, w, 'PATCH', '/api/entries/1', { Mar: 55 });
     assert.equal(await cellText(page, 'Groceries', 'Mar'), '55,00');
-    // Clearing a value saves 0; '.' is a thousands separator and ',' the decimal separator.
+    // A blank month is excluded from the average; an explicit zero is included.
     input = await ui.editValue(page, 'Groceries', 'Mar');
     await input.fill('');
     await input.press('Enter');
+    w = await expectWrite(api, w, 'PATCH', '/api/entries/1', { Mar: null });
+    assert.equal(await cellText(page, 'Groceries', 'Mar'), '-');
+    const expectAverage = async (value) => {
+      if (context.mobile) {
+        await ui.details(page).getByRole('button', { name: `Use average ${value}`, exact: true }).waitFor();
+      } else {
+        await expectText(page.locator('.ledger-entry[data-entry-id="1"] .ledger-col-avg'), new RegExp(`^${value}$`));
+      }
+    };
+    await expectAverage('25,50');
+    input = await ui.editValue(page, 'Groceries', 'Mar');
+    await input.fill('0');
+    await input.press('Enter');
     w = await expectWrite(api, w, 'PATCH', '/api/entries/1', { Mar: 0 });
     assert.equal(await cellText(page, 'Groceries', 'Mar'), '0,00');
+    await expectAverage('12,75');
+    // '.' is a thousands separator and ',' the decimal separator.
     input = await ui.editValue(page, 'Groceries', 'Dec');
     await input.fill('1.234,5');
     await input.press('Enter');

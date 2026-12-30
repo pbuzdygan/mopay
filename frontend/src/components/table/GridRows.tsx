@@ -281,7 +281,7 @@ export const EntryRow = memo(function EntryRow({
     setMonthDraft(draft);
   };
 
-  // F07 rules: Enter and blur save, Escape reverts, '-' = no value, empty = 0.
+  // Enter and blur save, Escape reverts, and a blank field or '-' clears the value.
   // Text left as it was opened is not saved (an empty month stays empty).
   const saveMonth = (month: string) => {
     if (editClosed.current) return;

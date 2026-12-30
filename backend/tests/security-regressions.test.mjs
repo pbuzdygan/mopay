@@ -526,14 +526,17 @@ test('year creation can copy ledger structure atomically with blank months and f
     groups: (await json(`/api/entry-groups?year=${year}&type=${type}`)).body.groups,
     entries: (await json(`/api/entries?year=${year}&type=${type}`)).body.entries,
   });
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Decm'];
   await create('/api/years', { year: 2040 });
   for (const type of ['expense', 'income']) {
     assert.deepEqual(await ledger(2040, type), { groups: [], entries: [] });
     const groupId = await create('/api/entry-groups', { year: 2040, type, name: 'Monthly' });
     await create('/api/entry-groups', { year: 2040, type, name: 'Occasional' });
     const id = await create('/api/entries', { year: 2040, type, name: 'Regular', groupId });
+    const [newEntry] = (await ledger(2040, type)).entries;
+    assert.deepEqual(months.map(month => newEntry[month]), months.map(() => null));
     assert.equal((await json(`/api/entries/${id}`, {
-      method: 'PATCH', body: { Jan: 123, Dec: -456, comment: 'Synthetic comment' },
+      method: 'PATCH', body: { Jan: 123, Feb: 0, Dec: -456, comment: 'Synthetic comment' },
     })).status, 200);
     await create('/api/tags', { entryId: id, month: 'Jan', color: 'green', text: 'Synthetic tag note' });
     await create('/api/entries', { year: 2040, type, name: 'Miscellaneous' });
@@ -566,7 +569,6 @@ test('year creation can copy ledger structure atomically with blank months and f
   const copied = snapshot();
   assert.equal((await addYear(payload)).status, 409);
   assert.deepEqual(snapshot(), copied);
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Decm'];
   for (const type of ['expense', 'income']) {
     const source = await ledger(2040, type);
     const target = await ledger(2041, type);
@@ -576,6 +578,7 @@ test('year creation can copy ledger structure atomically with blank months and f
       return [group.id, target.groups[index].id];
     }));
     assert.equal(source.entries[0].Jan, 123);
+    assert.equal(source.entries[0].Feb, 0);
     assert.equal(source.entries[0].Decm, -456);
     assert.equal(source.entries[0].comment, 'Synthetic comment');
     assert.deepEqual(target.entries.map(({ id, ...fields }) => fields), source.entries.map(({ id, groupId, ...fields }, index) => {

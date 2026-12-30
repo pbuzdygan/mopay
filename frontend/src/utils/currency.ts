@@ -27,8 +27,7 @@ export function parseCurrencyInput(input: string) {
 }
 
 export function parseCurrencyInputNullable(input: string) {
-  if (!input) return 0;
   const trimmed = input.trim();
-  if (trimmed === '-' || trimmed === '–') return null;
+  if (!trimmed || trimmed === '-' || trimmed === '–') return null;
   return parseCurrencyInput(input);
 }
