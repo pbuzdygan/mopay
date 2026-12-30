@@ -46,6 +46,12 @@ export function evaluateEncryptionState(db) {
     if (typeof item.value === 'number' || !isEncrypted(item.value)) sources.push('savings_items');
   }
 
+  const subscription = db.prepare('SELECT price_minor FROM subscriptions WHERE price_minor IS NOT NULL LIMIT 1').get();
+  if (subscription) {
+    hasData = true;
+    if (!isEncrypted(subscription.price_minor)) sources.push('subscriptions');
+  }
+
   return {
     hasData,
     encrypted: sources.length === 0,
@@ -57,6 +63,7 @@ function encryptMonetaryValues(db) {
   let entriesUpdated = 0;
   let goalsUpdated = 0;
   let itemsUpdated = 0;
+  let subscriptionsUpdated = 0;
 
   const tx = db.transaction(() => {
     const entries = db
@@ -117,11 +124,21 @@ function encryptMonetaryValues(db) {
         }
       }
     }
+
+    const subscriptions = db.prepare('SELECT id, price_minor FROM subscriptions WHERE price_minor IS NOT NULL').all();
+    const updatePrice = db.prepare('UPDATE subscriptions SET price_minor=? WHERE id=?');
+    for (const { id, price_minor } of subscriptions) {
+      const encrypted = ensureEncrypted(price_minor);
+      if (encrypted !== price_minor) {
+        updatePrice.run(encrypted, id);
+        subscriptionsUpdated += 1;
+      }
+    }
   });
 
   tx();
-  const changed = entriesUpdated + goalsUpdated + itemsUpdated > 0;
-  return { changed, entriesUpdated, goalsUpdated, itemsUpdated };
+  const changed = entriesUpdated + goalsUpdated + itemsUpdated + subscriptionsUpdated > 0;
+  return { changed, entriesUpdated, goalsUpdated, itemsUpdated, subscriptionsUpdated };
 }
 
 function ensureEncrypted(value) {

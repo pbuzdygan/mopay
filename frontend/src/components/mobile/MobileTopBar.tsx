@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useAppStore } from '../../store';
 import { Button, Icon, IconButton, Menu, type MenuItem } from '../ui';
 import { SECTIONS, useShellActions } from '../shell/useShell';
+import { SubscriptionViewSwitch } from '../subscriptions/SubscriptionViewSwitch';
 
 // Top bar below 960 px (plan Phase 8): title, search behind an icon (D13) and
 // the page actions menu (D14). Navigation lives in the bottom tab bar.
@@ -17,6 +18,7 @@ export function MobileTopBar() {
   const inputRef = useRef<HTMLInputElement>(null);
   const searchable = !settingsOpen && tab !== 'reports';
   const table = !settingsOpen && (tab === 'expenses' || tab === 'incomes');
+  const subscriptions = !settingsOpen && tab === 'subscriptions';
   const title = settingsOpen ? 'Settings' : SECTIONS.find((section) => section.id === tab)?.label ?? '';
   const showSearch = searchable && (searchOpen || Boolean(searchQuery));
 
@@ -67,6 +69,7 @@ export function MobileTopBar() {
           />
           <span className="sr-only" aria-live="polite">{searchQuery.trim() ? 'Current view is filtered' : 'Showing all items'}</span>
         </div>
+        {subscriptions && <SubscriptionViewSwitch compact />}
         <IconButton icon="x" label="Close search" tooltip={false} onClick={closeSearch} />
       </div>
     );
@@ -75,7 +78,7 @@ export function MobileTopBar() {
   return (
     <div className="mtop">
       <h1 className="mtop-title">
-        {title} {!settingsOpen && year && <span>{year}</span>}
+        {title} {!settingsOpen && !subscriptions && year && <span>{year}</span>}
       </h1>
       <div className="mtop-actions">
         {searchable && (
@@ -88,6 +91,10 @@ export function MobileTopBar() {
         ))}
         {!settingsOpen && tab === 'savings' && !demo && (
           <IconButton icon="target-arrow" label="New goal" tooltip={false} disabled={!year} onClick={() => openGoalModal()} />
+        )}
+        {subscriptions && <SubscriptionViewSwitch compact />}
+        {subscriptions && !demo && (
+          <IconButton icon="square-plus" label="Add subscription" tooltip={false} onClick={() => openModal('addSubscription')} />
         )}
       </div>
     </div>

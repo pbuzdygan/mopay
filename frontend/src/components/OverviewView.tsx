@@ -16,6 +16,8 @@ import {
 import { formatCurrency, formatCurrencyWhole } from '../utils/currency';
 import { getCurrentMonthForYear, type MonthKey } from '../utils/months';
 import { useShellActions } from './shell/useShell';
+import { OverviewSubscriptionAlerts } from './subscriptions/OverviewSubscriptionAlerts';
+import { subscriptionsQueryKey } from './subscriptions/model';
 import { Icon } from './ui';
 
 // Overview (former Reports, plan Phase 5): the same queries and analytics,
@@ -97,6 +99,13 @@ export function OverviewView() {
   } = useReportData();
   const { goTo } = useShellActions();
   const openExpensesMonth = useAppStore((state) => state.openExpensesMonth);
+  const { data: subscriptionData } = useQuery({
+    queryKey: [...subscriptionsQueryKey, null],
+    queryFn: () => Api.subscriptions.list(null),
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+  });
+  const alerts = <OverviewSubscriptionAlerts data={subscriptionData} />;
   const isLoading = incomes.isLoading || expenses.isLoading || expenseGroups.isLoading || savings.isLoading;
   const isError = incomes.isError || expenses.isError || expenseGroups.isError;
 
@@ -133,23 +142,23 @@ export function OverviewView() {
   );
 
   if (!year) {
-    return <OverviewState message="Select a year to unlock yearly analytics." />;
+    return <OverviewState message="Select a year to unlock yearly analytics." alerts={alerts} />;
   }
 
   if (isLoading) {
-    return <OverviewState message="Preparing your financial story…" />;
+    return <OverviewState message="Preparing your financial story…" alerts={alerts} />;
   }
 
   if (isError) {
-    return <OverviewState message="The financial story could not be prepared. Try again in a moment." />;
+    return <OverviewState message="The financial story could not be prepared. Try again in a moment." alerts={alerts} />;
   }
 
   if (!story.hasActivity && savings.isError && !savings.data) {
-    return <OverviewState message="The financial and savings reports could not be prepared. Try again in a moment." />;
+    return <OverviewState message="The financial and savings reports could not be prepared. Try again in a moment." alerts={alerts} />;
   }
 
   if (!story.hasActivity && !savingsStory.hasGoals) {
-    return <OverviewState message="Add income or expense values, or create a Savings goal, to build your financial story." />;
+    return <OverviewState message="Add income or expense values, or create a Savings goal, to build your financial story." alerts={alerts} />;
   }
 
   const savingsError = savings.isError && !savings.data;
@@ -177,7 +186,28 @@ export function OverviewView() {
       <MonthByMonth story={story} currentMonth={getCurrentMonthForYear(year)} onOpenMonth={openExpensesMonth} />
 
       <div className="overview-cols">
-        <section className="overview-card" aria-labelledby="overview-spending-heading">
+        <div className="overview-side">
+          {alerts}
+          <SavingsCard story={savingsStory} error={savingsError} onOpenSavings={() => goTo('savings')} />
+          <section className="overview-card overview-predictability" aria-labelledby="overview-predictability-heading">
+            <details>
+              <summary>
+                <span id="overview-predictability-heading">Predictability</span>
+                <Icon name="chevron-down" size="sm" />
+              </summary>
+              <div className="overview-predictability-body">
+                <p className="overview-caption">Stability and year-over-year change across active months</p>
+                <PredictabilityPanel
+                  story={story}
+                  previousStory={previousStory}
+                  previousYear={previousStory ? previousYear : null}
+                />
+              </div>
+            </details>
+          </section>
+        </div>
+
+        <section className="overview-card overview-spending" aria-labelledby="overview-spending-heading">
           <CardHeading
             id="overview-spending-heading"
             title="Where money went"
@@ -185,31 +215,18 @@ export function OverviewView() {
           />
           <SpendingBars story={story} />
         </section>
-
-        <div className="overview-side">
-          <SavingsCard story={savingsStory} error={savingsError} onOpenSavings={() => goTo('savings')} />
-          <section className="overview-card" aria-labelledby="overview-predictability-heading">
-            <CardHeading
-              id="overview-predictability-heading"
-              title="Predictability"
-              caption="Stability and year-over-year change across active months"
-            />
-            <PredictabilityPanel
-              story={story}
-              previousStory={previousStory}
-              previousYear={previousStory ? previousYear : null}
-            />
-          </section>
-        </div>
       </div>
     </div>
   );
 }
 
-function OverviewState({ message }: { message: string }) {
+function OverviewState({ message, alerts }: { message: string; alerts: ReactNode }) {
   return (
-    <div className="overview-state">
-      <p>{message}</p>
+    <div className="overview">
+      <div className="overview-fallback">
+        {alerts}
+        <div className="overview-state"><p>{message}</p></div>
+      </div>
     </div>
   );
 }

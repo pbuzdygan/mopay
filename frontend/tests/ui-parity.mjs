@@ -8,7 +8,7 @@ import { chromium, hooks, serveAsset, ui } from './ui-helpers.mjs';
 
 const XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
-function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false }, years = [2025, 2026] } = {}) {
+function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false }, years = [2025, 2026], subscriptions } = {}) {
   let nextId = 1000;
   const state = {
     years: [...years],
@@ -25,6 +25,10 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
     // Previous year: only incomes, for the same-month comparison (plan D5).
     previous: { expense: [], income: [{ id: 120, name: 'Salary', groupId: null, sort_index: 1, Jan: 4600, comment: '' }] },
     tags: [{ entryId: 1, month: 'Feb', color: 'green', text: 'Synthetic note' }],
+    subscriptions: subscriptions?.map((item) => ({ ...item })) ?? [{
+      id: 700, name: 'Cloud Vault', kind: 'paid', priceMinor: 24000, currency: 'PLN', cycleMonths: 12,
+      startOn: '2026-10-01', firstChargeOn: '2026-10-20', cancelledOn: null, cancelBy: null, trialEndsOn: null, manageUrl: null, notes: '',
+    }],
     savings: [
       { id: 200, name: 'Emergency fund', targetValue: 1000, sortIndex: 1, items: [
         { id: 201, goalId: 200, name: 'Contribution', value: 300, sortIndex: 1 },
@@ -63,6 +67,19 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
       if (path === '/api/entry-groups') return ok({ groups: year === 2026 ? state.groups[type] : [] });
       if (path === '/api/tags') return ok({ tags: year === 2026 ? state.tags : [] });
       if (path === '/api/savings') return ok({ goals: year === 2026 ? state.savings : [] });
+      if (path === '/api/subscriptions') {
+        const month = url.searchParams.get('month') ?? '2026-10';
+        const subscriptions = state.subscriptions.map((item) => ({
+          ...item,
+          nextAction: item.cancelledOn ? { kind: 'cancelled', date: item.cancelledOn }
+            : item.cancelBy ? { kind: item.cancelBy < '2026-10-09' ? 'review' : 'cancel', date: item.cancelBy } : { kind: 'charge', date: item.firstChargeOn },
+        }));
+        const events = subscriptions.filter((item) => !item.cancelledOn).flatMap((item) => [
+          { subscriptionId: item.id, kind: 'cancel', date: item.cancelBy },
+          { subscriptionId: item.id, kind: item.kind === 'trial' ? 'possible-charge' : 'charge', date: item.firstChargeOn },
+        ]).filter((event) => event.date?.startsWith(month));
+        return ok({ today: '2026-10-09', month, subscriptions, events });
+      }
     }
     if (method === 'GET' && path === '/api/import/template') return route.fulfill({ body: Buffer.from('synthetic template'), contentType: XLSX });
     if (method === 'POST' && path === '/api/export') return route.fulfill({ body: Buffer.from('synthetic export'), contentType: XLSX });
@@ -93,6 +110,15 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
     }
     if (method === 'POST' && (path === '/api/encryption/notice-ack' || path === '/api/encryption/reset')) return ok();
     if (method === 'POST' && path === '/api/years') { state.years = [...state.years, body.year].sort(); return ok(); }
+    if (method === 'POST' && path === '/api/subscriptions') {
+      const newId = nextId++;
+      state.subscriptions.push({ ...body, id: newId, currency: 'PLN', cancelledOn: null });
+      return ok({ id: newId });
+    }
+    if (method === 'POST' && /^\/api\/subscriptions\/\d+\/archive$/.test(path)) {
+      state.subscriptions.find(item => item.id === Number(path.split('/')[3])).cancelledOn = '2026-10-09';
+      return ok();
+    }
     if (method === 'DELETE' && path === '/api/years') { state.years = state.years.filter(item => !body.years.includes(item)); return ok(); }
     if (method === 'POST' && path === '/api/entries') {
       const entry = { id: nextId++, name: body.name, groupId: body.groupId ?? null, sort_index: 99, comment: '' };
@@ -215,16 +241,16 @@ async function expectNoWrite(api, from) {
   assert.deepEqual(api.writes.slice(from), []);
 }
 
-async function openApp({ mobile, theme, encryption, years, section = 'Expenses', releases = [] }, scenario) {
+async function openApp({ mobile, width, theme, encryption, years, subscriptions, section = 'Expenses', releases = [] }, scenario) {
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage({
-      viewport: mobile ? { width: 390, height: 844 } : { width: 1440, height: 1000 },
+      viewport: mobile ? { width: width ?? 390, height: 844 } : { width: width ?? 1440, height: 1000 },
       serviceWorkers: 'block',
       isMobile: mobile,
       hasTouch: mobile,
     });
-    const api = createApi({ encryption, years });
+    const api = createApi({ encryption, years, subscriptions });
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.clock.setFixedTime(new Date('2026-10-09T12:00:00'));
@@ -271,8 +297,156 @@ async function screenshot(page, name) {
 // Value of an entry and month on the grid or the month list.
 const cellText = (page, entry, month) => ui.cellValue(page, entry, month);
 
+const trialDue = {
+  id: 701, name: 'Film Studio', kind: 'trial', priceMinor: 4900, currency: 'PLN', cycleMonths: 1,
+  startOn: '2026-10-01', firstChargeOn: '2026-10-12', cancelBy: '2026-10-08',
+  cancelledOn: null, trialEndsOn: null, manageUrl: null, notes: '',
+};
+
 for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme: 'dark' }]) {
   const label = `${context.mobile ? 'mobile' : 'desktop'} ${context.theme}`;
+
+  test(`${label}: compact Overview subscription alerts link to the right subscription`, () => openApp({
+    ...context, width: context.mobile ? 320 : undefined, section: null,
+    subscriptions: [
+      { ...trialDue, id: 702, name: 'Cloud Notes', cancelBy: '2026-10-09' },
+      trialDue,
+      { ...trialDue, id: 703, name: 'Photo Vault', cancelBy: '2026-10-16', firstChargeOn: '2026-10-18' },
+      { ...trialDue, id: 704, name: 'Audio Plus', cancelBy: '2026-10-17', firstChargeOn: '2026-10-19' },
+      { ...trialDue, id: 705, name: 'Archived Trial', cancelledOn: '2026-10-07' },
+    ],
+  }, async ({ page, errors }) => {
+    const card = ui.overviewCard(page, 'Subscriptions to review');
+    await card.waitFor();
+    assert.deepEqual(await card.getByRole('listitem').locator('strong').allTextContents(), ['Film Studio', '49,00 zł', 'Cloud Notes', '49,00 zł']);
+    const [month, alerts, spending, savings, predictability] = await Promise.all([
+      ui.overviewCard(page, 'Month by month').boundingBox(),
+      card.boundingBox(),
+      ui.overviewCard(page, 'Where money went').boundingBox(),
+      ui.overviewCard(page, 'Savings overview').boundingBox(),
+      ui.overviewCard(page, 'Predictability').boundingBox(),
+    ]);
+    assert.ok(month.y + month.height <= alerts.y && alerts.y + alerts.height <= savings.y);
+    assert.ok(savings.y + savings.height <= predictability.y);
+    if (context.mobile) assert.ok(alerts.y + alerts.height <= spending.y);
+    else assert.ok(spending.x + spending.width <= alerts.x && alerts.width < month.width / 2);
+    assert.ok(predictability.height < 50);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await screenshot(page, `overview-alerts-${context.mobile ? 'mobile' : 'desktop'}`);
+
+    // Sample the cold Overview → details navigation. The fixed backdrop must
+    // cover the viewport as soon as it mounts, even while the dialog animates.
+    await page.evaluate(() => {
+      window.subscriptionBackdropFrames = new Promise((resolve) => {
+        const observer = new MutationObserver(() => {
+          const backdrop = document.querySelector('[data-testid="dialog-backdrop"]');
+          if (!backdrop) return;
+          observer.disconnect();
+          const started = performance.now();
+          const frames = [];
+          const sample = () => {
+            const rect = backdrop.getBoundingClientRect();
+            frames.push([
+              rect.left, rect.top, rect.width - document.documentElement.clientWidth,
+              rect.height - document.documentElement.clientHeight,
+            ]);
+            if (performance.now() - started < 260) requestAnimationFrame(sample);
+            else resolve(frames);
+          };
+          sample();
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+      });
+    });
+    await card.getByRole('button', { name: /Film Studio.*Overdue/ }).click();
+    const detail = ui.dialog(page, 'Film Studio');
+    await detail.getByText('First possible charge', { exact: true }).waitFor();
+    const frames = await page.evaluate(() => window.subscriptionBackdropFrames);
+    assert.ok(frames.length > 1);
+    assert.ok(frames.every(frame => frame.every(offset => Math.abs(offset) <= 1)),
+      `Backdrop must stay at the viewport bounds, first frame: ${JSON.stringify(frames[0])}`);
+    await page.keyboard.press('Escape');
+    await detail.waitFor({ state: 'detached' });
+    await ui.openSection(page, 'Overview');
+
+    await card.getByRole('button', { name: 'See all' }).click();
+    await ui.overviewCard(page, 'Active subscriptions').getByRole('button', { name: /Photo Vault/ }).waitFor();
+    assert.equal(await page.getByRole('dialog').count(), 0);
+    await ui.openSection(page, 'Overview');
+    await card.getByRole('button', { name: /Film Studio.*Overdue/ }).click();
+    await detail.getByText('First possible charge', { exact: true }).waitFor();
+    await detail.getByRole('button', { name: 'Mark cancelled', exact: true }).click();
+    await detail.getByRole('button', { name: 'Archive subscription', exact: true }).click();
+    await detail.waitFor({ state: 'detached' });
+    await ui.openSection(page, 'Overview');
+    await card.getByRole('button', { name: /Photo Vault/ }).waitFor();
+    assert.equal(await card.getByRole('button', { name: 'See all' }).count(), 0);
+    assert.equal(await card.getByText('Audio Plus').count(), 0);
+    assert.equal(await card.getByText('Film Studio').count(), 0);
+    assert.deepEqual(errors, []);
+  }));
+
+  test(`${label}: subscription toolbar, trial deadlines, calendar export and archive`, () => openApp({ ...context, width: context.mobile ? 320 : undefined }, async ({ page, api, errors }) => {
+    if (context.mobile) {
+      await ui.openMore(page);
+      await ui.more(page).getByRole('button', { name: 'Subscriptions', exact: true }).click();
+      await ui.more(page).waitFor({ state: 'detached' });
+    } else {
+      await ui.openSection(page, 'Subscriptions');
+    }
+    await page.getByRole('heading', { name: 'Subscriptions', exact: true }).waitFor();
+    await page.getByRole('button', { name: /Cloud Vault/ }).waitFor();
+    await page.getByText(/^20,00\s+zł$/).waitFor();
+
+    await page.getByRole('button', { name: 'Add subscription', exact: true }).click();
+    const form = ui.dialog(page, 'Add subscription');
+    await form.getByLabel('Name', { exact: true }).fill('Trial, sample;');
+    await form.getByLabel('Type', { exact: true }).selectOption('trial');
+    await form.getByLabel('First possible charge', { exact: true }).fill('2026-10-16');
+    assert.equal(await form.getByLabel('Cancel by', { exact: true }).inputValue(), '2026-10-15');
+    const save = form.getByRole('button', { name: 'Add subscription', exact: true });
+    api.failNext('POST', /^\/api\/subscriptions$/);
+    await save.click();
+    await form.getByRole('alert').getByText('Could not save the subscription. Try again.').waitFor();
+    await save.click();
+    await form.waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: /Trial, sample;.*Cancel by/ }).waitFor();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await screenshot(page, `subscriptions-${context.mobile ? 'mobile' : 'desktop'}-list`);
+
+    await page.keyboard.press('/');
+    const search = page.getByRole('searchbox', { name: 'Search subscriptions' });
+    await search.fill('trial');
+    assert.equal(await search.evaluate(node => Boolean(node.closest('.app-desktop-header, .app-mobile-header'))), true);
+    const switchToCalendar = page.getByRole('button', { name: context.mobile ? 'Show calendar' : 'Calendar', exact: true });
+    await switchToCalendar.click();
+    assert.equal(await search.inputValue(), 'trial');
+    await page.getByRole('heading', { name: 'October 2026' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /20 Oct.*Cloud Vault/ }).count(), 0);
+    await page.getByRole('button', { name: /15 Oct.*Cancel by Trial, sample/ }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await screenshot(page, `subscriptions-${context.mobile ? 'mobile' : 'desktop'}-calendar`);
+    await page.getByRole('button', { name: 'Trial, sample; Cancel by', exact: true }).click();
+    const detail = ui.dialog(page, 'Trial, sample;');
+    await detail.getByText('First possible charge', { exact: true }).waitFor();
+    const downloading = page.waitForEvent('download');
+    await detail.getByRole('button', { name: 'Add to calendar', exact: true }).click();
+    const download = await downloading;
+    assert.equal(download.suggestedFilename(), 'mopay-cancellation.ics');
+    const chunks = [];
+    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+    const calendar = Buffer.concat(chunks).toString();
+    assert.match(calendar, /DTSTART;VALUE=DATE:20261015\r\n/);
+    assert.ok(calendar.includes('Trial\\, sample\\;'));
+    await detail.getByRole('button', { name: 'Mark cancelled', exact: true }).click();
+    await detail.getByRole('button', { name: 'Archive subscription', exact: true }).click();
+    await detail.waitFor({ state: 'detached' });
+    await page.getByText('No events on this day.', { exact: true }).waitFor();
+    await page.getByRole('button', { name: context.mobile ? 'Show list' : 'List', exact: true }).click();
+    await page.getByRole('button', { name: 'Show archived', exact: true }).click();
+    await page.getByRole('button', { name: /Trial, sample;.*Cancelled/ }).waitFor();
+    assert.deepEqual(errors, []);
+  }));
 
   test(`${label}: totals, ungrouped entries and inline month values (F07, F15, F16, F18)`, () => openApp(context, async ({ page, api, errors }) => {
     let w = 0;
@@ -1072,7 +1246,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     assert.deepEqual(errors, []);
   }));
 
-  test(`${label}: first-run year dialog (F30, F19)`, () => openApp({ ...context, years: [], section: null }, async ({ page, api, errors }) => {
+  test(`${label}: first-run year dialog (F30, F19)`, () => openApp({ ...context, years: [], section: null, subscriptions: [trialDue] }, async ({ page, api, errors }) => {
     let w = 0;
     const initiate = ui.dialog(page, 'Initiate MOPAY');
     assert.equal(await initiate.getByRole('button', { name: 'Close dialog' }).count(), 0, 'First-run dialog cannot be dismissed');
@@ -1091,6 +1265,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     // A year without values or goals shows the Overview empty state (F19).
     await page.getByText('Add income or expense values, or create a Savings goal, to build your financial story.', { exact: true }).waitFor();
     assert.equal(await ui.annualTotals(page).count(), 0);
+    await ui.overviewCard(page, 'Subscriptions to review').getByRole('button', { name: /Film Studio/ }).waitFor();
     assert.deepEqual(errors, []);
   }));
 
@@ -1127,11 +1302,16 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     assert.deepEqual(await savings.getByRole('definition').allTextContents(), ['750,00', '0 of 1', '0,00']);
 
     const predictability = ui.overviewCard(page, 'Predictability');
+    assert.equal(await ui.overviewCard(page, 'Subscriptions to review').count(), 0);
+    assert.equal(await predictability.getByRole('progressbar').count(), 0);
+    await predictability.locator('summary').press('Enter');
     assert.equal(await predictability.getByRole('progressbar', { name: 'Expenses stability' }).getAttribute('aria-valuenow'), '29');
     assert.equal(await predictability.getByRole('progressbar', { name: 'Income stability' }).count(), 0);
     await predictability.getByText('Not enough data', { exact: true }).waitFor();
     await predictability.getByText('Groceries varied most month to month', { exact: true }).waitFor();
     await screenshot(page, `${label.replace(' ', '-')}-overview`);
+    await predictability.locator('summary').click();
+    assert.equal(await predictability.getByRole('progressbar').count(), 0);
 
     // A month opens Expenses with that month's first visible cell focused, without the inspector.
     await ui.overviewMonth(page, 'Feb').click();
@@ -1495,7 +1675,7 @@ for (const theme of ['light', 'dark']) {
     let w = 0;
     const nav = page.getByRole('navigation', { name: 'Primary' });
     assert.deepEqual(await nav.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))),
-      ['Overview', 'Expenses', 'Incomes', 'Savings']);
+      ['Overview', 'Expenses', 'Incomes', 'Savings', 'Subscriptions']);
     // The sections are stacked full width in the sidebar (a lost layout rule once put them in a row).
     const boxes = await nav.getByRole('button').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect()).map(({ x, y, width }) => ({ x, y, width })));
     assert.ok(boxes.every((box, i) => box.x === boxes[0].x && box.width === boxes[0].width && (i === 0 || box.y > boxes[i - 1].y)), JSON.stringify(boxes));

@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Api } from '../../api';
 import { useAppStore } from '../../store';
 import { Button, Icon, Menu, type MenuItem } from '../ui';
+import { SubscriptionViewSwitch } from '../subscriptions/SubscriptionViewSwitch';
 import { SECTIONS, useShellActions, type EditMode } from './useShell';
 
 const MODE_LABELS: Record<EditMode, string> = { order: 'Arrange', remove: 'Remove' };
@@ -47,6 +48,7 @@ function useSubtitle(tab: string, year: number | null) {
   const entries = useQuery({ enabled, queryKey: ['entries', type, year], queryFn: () => Api.entries.list(type, year!) });
   const groups = useQuery({ enabled, queryKey: ['entry-groups', type, year], queryFn: () => Api.entryGroups.list(type, year!) });
   const savings = useQuery({ enabled: Boolean(year) && tab === 'savings', queryKey: ['savings', year], queryFn: () => Api.savings.list(year!) });
+  if (tab === 'subscriptions') return 'Recurring charges and trial deadlines.';
   if (!year) return 'Select a working year to start.';
   if (tab === 'reports') return `Your year at a glance, compared with ${year - 1}.`;
   if (tab === 'savings') {
@@ -90,12 +92,18 @@ export function PageHeader() {
   return (
     <div className="page-head">
       <div className="page-title">
-        <h1>{title} {year && <span>{year}</span>}</h1>
+        <h1>{title} {tab !== 'subscriptions' && year && <span>{year}</span>}</h1>
         <p>{subtitle}</p>
       </div>
       {tab !== 'reports' && (
         <div className="page-toolbar">
           <SearchField />
+          {tab === 'subscriptions' && (
+            <>
+              <SubscriptionViewSwitch />
+              {!demo && <Button variant="primary" icon="square-plus" onClick={() => openModal('addSubscription')}>Add subscription</Button>}
+            </>
+          )}
           {!demo && table && (
             <>
               <Menu

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from "./store";
 import { Api } from "./api";
@@ -29,6 +29,8 @@ import { Button, Callout } from "./components/ui";
 
 // style globalne
 import "./styles/global.css";
+
+const SubscriptionsView = lazy(() => import('./components/subscriptions/SubscriptionsView'));
 
 export default function App() {
   const theme = useAppStore((s) => s.theme);
@@ -156,6 +158,8 @@ export default function App() {
               ? <OverviewView />
               : tab === 'savings'
               ? <SavingsView />
+              : tab === 'subscriptions'
+              ? <Suspense fallback={<p className="subscriptions-loading" role="status">Loading subscriptions…</p>}><SubscriptionsView /></Suspense>
               : <TableView />)}
           </div>
         </main>

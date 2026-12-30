@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { MonthKey } from './utils/months';
+import type { SubscriptionView } from './components/subscriptions/model';
 
 function normalizeVersion(value: string | null | undefined) {
   if (!value) return null;
@@ -71,7 +72,7 @@ function save(k: string, v: any) {
   } catch {}
 }
 
-type Tab = 'expenses' | 'incomes' | 'savings' | 'reports';
+export type Tab = 'expenses' | 'incomes' | 'savings' | 'reports' | 'subscriptions';
 export type ThemeMode = 'light' | 'dark' | 'system';
 
 const systemTheme = (): 'light' | 'dark' => {
@@ -100,6 +101,8 @@ type State = {
   releaseCheck: { status: 'idle' | 'checking' | 'done' | 'failed'; at: number | null; request: number };
   viewMode: ViewMode;
   searchQuery: string;
+  subscriptionView: SubscriptionView;
+  subscriptionDetailsId: number | null;
   showGroupTotals: boolean;
   /** Yearly totals and goal count next to the sidebar sections (off by default). */
   showNavTotals: boolean;
@@ -121,6 +124,7 @@ type State = {
     import: boolean;
     addGroup: boolean;
     initiateYear: boolean;
+    addSubscription: boolean;
   };
   goalModal: { open: boolean; goalId: number | null };
   migrationNotice: { open: boolean; message: string };
@@ -132,6 +136,7 @@ type State = {
   updateAvailable: boolean;
   setTab: (t: Tab) => void;
   openExpensesMonth: (month: MonthKey) => void;
+  openSubscriptions: (id?: number) => void;
   clearGridMonthRequest: () => void;
   setYear: (y: number | null) => void;
   setTheme: (m: 'light' | 'dark') => void;
@@ -142,6 +147,8 @@ type State = {
   setReleaseCheck: (status: 'checking' | 'done' | 'failed') => void;
   setViewMode: (mode: ViewMode) => void;
   setSearchQuery: (query: string) => void;
+  setSubscriptionView: (view: SubscriptionView) => void;
+  setSubscriptionDetailsId: (id: number | null) => void;
   setEditMode: (m: State['editMode']) => void;
   setPinSession: (ok: boolean) => void;
   toggleRemoveId: (id: number) => void;
@@ -181,6 +188,8 @@ export const useAppStore = create<State>((set, get) => ({
   releaseCheck: { status: 'idle', at: null, request: 0 },
   viewMode: load<ViewMode>('viewMode', 'normal'),
   searchQuery: '',
+  subscriptionView: 'list',
+  subscriptionDetailsId: null,
   showGroupTotals: load<boolean>('showGroupTotals', false),
   showNavTotals: load<boolean>('showNavTotals', false),
   editMode: null,
@@ -198,6 +207,7 @@ export const useAppStore = create<State>((set, get) => ({
     import: false,
     addGroup: false,
     initiateYear: false,
+    addSubscription: false,
   },
   goalModal: { open: false, goalId: null },
   migrationNotice: { open: false, message: '' },
@@ -210,7 +220,17 @@ export const useAppStore = create<State>((set, get) => ({
 
   setTab: (tab) => {
     save('tab', tab);
-    set((state) => state.tab === tab ? { tab, settingsOpen: false } : { tab, settingsOpen: false, searchQuery: '', gridMonthRequest: null });
+    set((state) => state.tab === tab
+      ? { tab, settingsOpen: false }
+      : { tab, settingsOpen: false, searchQuery: '', gridMonthRequest: null, subscriptionDetailsId: null });
+  },
+
+  openSubscriptions: (id) => {
+    save('tab', 'subscriptions');
+    set({
+      tab: 'subscriptions', settingsOpen: false, searchQuery: '', editMode: null,
+      gridMonthRequest: null, subscriptionView: 'list', subscriptionDetailsId: id ?? null,
+    });
   },
 
   openExpensesMonth: (month) => {
@@ -259,6 +279,8 @@ export const useAppStore = create<State>((set, get) => ({
   },
 
   setSearchQuery: (searchQuery) => set({ searchQuery }),
+  setSubscriptionView: (subscriptionView) => set({ subscriptionView }),
+  setSubscriptionDetailsId: (subscriptionDetailsId) => set({ subscriptionDetailsId }),
 
   setShowNavTotals: (showNavTotals) => {
     save('showNavTotals', showNavTotals);
@@ -273,7 +295,10 @@ export const useAppStore = create<State>((set, get) => ({
 
   // Unlocking (including a restored session) always opens Overview (plan D1).
   setPinSession: (pinSession) => set((state) => {
-    if (!pinSession) return { pinSession, financialReady: false };
+    if (!pinSession) return {
+      pinSession, financialReady: false, subscriptionView: 'list', subscriptionDetailsId: null,
+      modals: { ...state.modals, addSubscription: false },
+    };
     return state.pinSession ? { pinSession } : { pinSession, tab: 'reports', settingsOpen: false, searchQuery: '', editMode: null, gridMonthRequest: null };
   }),
 

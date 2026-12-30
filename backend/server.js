@@ -18,6 +18,7 @@ import { runGroupsMigration } from './groupsMigration.js';
 import { initializePin, verifyPinValue } from './pin.js';
 import { createSessionAuth } from './auth.js';
 import { createPinAttemptGuard, createSecurityAudit } from './security.js';
+import { subscriptionsRouter } from './subscriptions.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -223,7 +224,7 @@ if (!keyMismatch) {
     const repairInfo = repairEncryptionState(db);
     if (repairInfo.changed) {
       console.log(
-        `Encryption repair applied (entries: ${repairInfo.entriesUpdated}, goals: ${repairInfo.goalsUpdated}, items: ${repairInfo.itemsUpdated})`
+        `Encryption repair applied (entries: ${repairInfo.entriesUpdated}, goals: ${repairInfo.goalsUpdated}, items: ${repairInfo.itemsUpdated}, subscriptions: ${repairInfo.subscriptionsUpdated})`
       );
       const postState = evaluateEncryptionState(db);
       if (postState.encrypted) {
@@ -478,6 +479,8 @@ app.post('/api/pin/logout', (req, res) => {
   if (token) auth.revokeSession(token);
   res.json({ ok: true });
 });
+
+app.use('/api/subscriptions', subscriptionsRouter(db, guardKeyMismatch));
 
 // Years
 const createYear = db.transaction((year, basedOnYear) => {
@@ -1343,6 +1346,7 @@ app.post('/api/encryption/reset', (req,res)=>{
     return res.status(403).json({ error: 'REAUTH_REQUIRED', message: 'Enter the PIN again to reset the database.' });
   }
   const resetTx = db.transaction(() => {
+    db.prepare('DELETE FROM subscriptions').run();
     db.prepare('DELETE FROM entries').run();
     db.prepare('DELETE FROM savings_items').run();
     db.prepare('DELETE FROM savings_goals').run();

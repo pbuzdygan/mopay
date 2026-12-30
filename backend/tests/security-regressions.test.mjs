@@ -520,6 +520,66 @@ test('normal import, duplicate handling, selection and explicit overwrite remain
   assert.deepEqual(entrySnapshot(), afterOverwrite);
 });
 
+test('subscriptions validate input, encrypt prices, project dates and survive working-year operations', async () => {
+  const trial = {
+    name: 'Synthetic trial', kind: 'trial', cycleMonths: 1, priceMinor: null, startOn: '2040-01-02',
+    trialEndsOn: '2040-01-15', firstChargeOn: '2040-01-16', cancelBy: '2040-01-14', manageUrl: 'https://example.test/account', notes: 'Synthetic note',
+  };
+  const paid = {
+    name: 'Synthetic paid plan', kind: 'paid', cycleMonths: 1, priceMinor: 0, startOn: '2039-01-31', firstChargeOn: '2039-01-31',
+  };
+  const post = (body, auth = true) => json('/api/subscriptions', { method: 'POST', body, auth });
+  const list = (month) => json(`/api/subscriptions?month=${month}`);
+  assert.equal((await json('/api/subscriptions', { auth: false })).status, 401);
+  assert.equal((await post(trial, false)).status, 401);
+  assert.equal((await list('2040-13')).status, 400);
+  for (const fields of [
+    { name: ' ' }, { name: 'a\nb' }, { cycleMonths: '1' }, { priceMinor: -1 }, { priceMinor: 0.1 }, { priceMinor: '0' },
+    { manageUrl: 'javascript:example' }, { manageUrl: 'https://user@example.test' }, { cancelBy: null },
+    { cancelBy: '2040-01-17' }, { startOn: '2039-02-29' }, { trialEndsOn: '2040-01-17' },
+  ]) assert.equal((await post({ ...trial, ...fields })).status, 400);
+  assert.equal((await post({ ...paid, priceMinor: null })).status, 400);
+  assert.equal((await list('2040-01')).body.subscriptions.length, 0);
+
+  const paidResult = await post(paid);
+  const trialResult = await post(trial);
+  assert.equal(paidResult.status, 201);
+  assert.equal(trialResult.status, 201);
+  const paidId = paidResult.body.id;
+  const trialId = trialResult.body.id;
+  assert.match(db.prepare('SELECT price_minor FROM subscriptions WHERE id=?').get(paidId).price_minor, /^enc:/);
+  const january = (await list('2040-01')).body;
+  assert.equal(january.subscriptions.find(item => item.id === paidId).priceMinor, 0);
+  assert.equal(january.subscriptions.find(item => item.id === trialId).priceMinor, null);
+  assert.deepEqual(january.events.filter(event => event.subscriptionId === trialId).map(({ date, kind }) => [date, kind]), [
+    ['2040-01-14', 'cancel'], ['2040-01-15', 'trial-end'], ['2040-01-16', 'possible-charge'],
+  ]);
+  for (const [month, date] of [['2039-02', '2039-02-28'], ['2040-02', '2040-02-29'], ['2040-03', '2040-03-31']]) {
+    assert.deepEqual((await list(month)).body.events, [{ subscriptionId: paidId, kind: 'charge', date }]);
+  }
+  const patch = (id, body) => json(`/api/subscriptions/${id}`, { method: 'PATCH', body });
+  assert.equal((await patch('1.5', paid)).status, 400);
+  assert.equal((await patch(90000, paid)).status, 404);
+  assert.equal((await patch(trialId, { ...trial, kind: 'paid', priceMinor: 1299, trialEndsOn: null, cancelBy: null })).status, 200);
+  assert.ok((await list('2040-02')).body.events.some(event =>
+    event.subscriptionId === trialId && event.kind === 'charge' && event.date === '2040-02-16'));
+
+  await create('/api/years', { year: 2045, basedOnYear: 2026 });
+  assert.equal((await json('/api/years', { method: 'DELETE', body: { years: [2045] } })).status, 200);
+  assert.equal((await list('2040-02')).body.subscriptions.length, 2);
+  const archive = () => json(`/api/subscriptions/${trialId}/archive`, { method: 'POST' });
+  assert.equal((await archive()).status, 200);
+  assert.equal((await archive()).status, 200);
+  const archived = (await list('2099-02')).body;
+  assert.equal(archived.subscriptions.find(item => item.id === trialId).cancelledOn, archived.today);
+  assert.ok(!archived.events.some(event => event.subscriptionId === trialId));
+  assert.equal((await patch(trialId, paid)).status, 409);
+
+  const expired = await post({ ...trial, startOn: '2000-01-02', firstChargeOn: '2000-01-16', cancelBy: '2000-01-14', trialEndsOn: null });
+  assert.deepEqual((await list('2040-02')).body.subscriptions.find(item => item.id === expired.body.id).nextAction,
+    { kind: 'review', date: '2000-01-14' });
+});
+
 test('year creation can copy ledger structure atomically with blank months and fresh IDs', async () => {
   const addYear = (body, options) => json('/api/years', { method: 'POST', body, ...options });
   const ledger = async (year, type) => ({

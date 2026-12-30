@@ -47,6 +47,7 @@ test('Expenses grid render time with 200 entries', { timeout: 120000 }, async ()
         '/api/entries': { entries: expense ? entries : [] },
         '/api/entry-groups': { groups: expense ? groups : [] },
         '/api/tags': { tags },
+        '/api/subscriptions': { subscriptions: [], events: [], today: '2026-10-09', month: '2026-10' },
         '/api/savings': { goals: [] },
       };
       assert.ok(url.pathname in responses, `Unexpected API call: ${url.pathname}`);

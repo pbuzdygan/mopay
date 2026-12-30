@@ -1,4 +1,5 @@
 import { useAppStore } from './store';
+import type { SubscriptionData, SubscriptionInput } from './components/subscriptions/model';
 
 const BASE = (import.meta as any).env.VITE_API_BASE || '';
 export class ApiError extends Error {
@@ -52,6 +53,13 @@ export const Api = {
     exists: () => api('/api/years/exists'),
     add: (year: number, basedOnYear?: number) => api('/api/years', { method: 'POST', body: JSON.stringify({ year, basedOnYear }) }),
     remove: (years: number[]) => api('/api/years', { method: 'DELETE', body: JSON.stringify({ years }) }),
+  },
+  subscriptions: {
+    list: (month: string | null): Promise<SubscriptionData> =>
+      api(month ? `/api/subscriptions?month=${encodeURIComponent(month)}` : '/api/subscriptions'),
+    save: (input: SubscriptionInput, id?: number) =>
+      api(id === undefined ? '/api/subscriptions' : `/api/subscriptions/${id}`, { method: id === undefined ? 'POST' : 'PATCH', body: JSON.stringify(input) }),
+    archive: (id: number) => api(`/api/subscriptions/${id}/archive`, { method: 'POST' }),
   },
   entries: {
     list: (type: 'income'|'expense', year: number) => api(`/api/entries?type=${type}&year=${year}`),

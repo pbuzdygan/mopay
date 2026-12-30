@@ -4,12 +4,18 @@
 
 ### New Features
 
+- Added **Subscriptions** with paid and trial plans, search, a monthly calendar, and exportable cancellation deadlines. Track the schedule and monthly cost estimate independently of the working year.
 - In Settings → Years → Create year, choose **Based on year** to copy Income and Expense entries, groups, comments and ordering from an existing year. Monthly amounts, tags and savings start empty. **Empty year** remains the default, and the new year becomes the working year.
 
 ### Improvements
 
+- Overview shows the two most urgent subscription deadlines and opens their details directly. Predictability starts collapsed.
 - New Income and Expense entries start with blank months. Clearing a monthly amount restores the dash and excludes that month from the entry average. An explicitly entered zero counts towards the average.
 - Tag colour markers now sit on the right edge of month cells in the desktop grid and rows in the mobile month list, closer to the amount they mark.
+
+### Bug Fixes
+
+- Subscription details open at their final position when selected from Overview.
 
 ### Security
 

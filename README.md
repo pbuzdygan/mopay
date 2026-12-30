@@ -11,6 +11,7 @@
 - ✅ Backend API (Node.js)
 - ✅ PWA – works offline and behaves like a native app
 - ✅ Manage multiple years, entries, entry groups and savings goals, with a yearly overview
+- ✅ Track [subscriptions and trial deadlines](docs/SUBSCRIPTIONS.md) with a searchable list and monthly calendar
 - ✅ Responsive layout: sidebar and inspector on desktop, month list and bottom tabs on phones
 - ✅ Designed for self-hosting (Docker, docker-compose, reverse proxy friendly)
 - ✅ Secured with encryption key

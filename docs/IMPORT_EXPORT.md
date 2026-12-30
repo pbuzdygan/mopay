@@ -7,6 +7,7 @@
 - Use the template downloaded from Mopay. Any `.xlsx` file name is accepted (for example `mopay_import_template (1).xlsx`); the content is what is validated.
 - Import supports new years and overwriting existing years after explicit confirmation.
 - Imported workbook data includes entries, groups, month tags, savings goals, and savings items.
+- Back up the SQLite database to retain [subscriptions](SUBSCRIPTIONS.md) across installs.
 - The user guide with a filled-in example is the [project wiki](https://github.com/pbuzdygan/mopay/wiki).
 
 ### Template rules
