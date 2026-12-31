@@ -10,6 +10,8 @@ import { completeStartup } from './demoState.js';
 import ExcelJS from 'exceljs';
 import { loadImportWorkbook } from './importParser.js';
 import { parseImportTemplate, templateErrorBody } from './importTemplate.js';
+import { IMPORT_LIMITS } from './importLimits.js';
+import { createImportRevision, workbookDigest } from './importRevisions.js';
 import { exportYearsToWorkbook, exportImportTemplateWorkbook } from './export.js';
 import { encryptNumber, decryptToNumber, KEY_FINGERPRINT } from './encryption.js';
 import { runEncryptionMigration, evaluateEncryptionState, repairEncryptionState } from './migration.js';
@@ -1044,6 +1046,12 @@ app.post('/api/export', async (req,res,next)=>{
     await wb.xlsx.write(res);
     res.end();
   } catch (err) {
+    if (err?.code === 'EXPORT_LIMIT_EXCEEDED') {
+      return res.status(413).json({
+        error: err.code,
+        message: 'This export selection is too large. Export fewer years or collections at a time, or use a SQLite backup for a full copy.',
+      });
+    }
     if (!res.headersSent && isSqliteBusyError(err)) return respondSqliteBusy(res);
     return next(err);
   } finally {
@@ -1070,6 +1078,49 @@ const countGlobalData = () => ({
   savings: db.prepare('SELECT COUNT(*) AS count FROM savings_goals').get().count,
   subscriptions: db.prepare('SELECT COUNT(*) AS count FROM subscriptions').get().count,
 });
+const importRevision = createImportRevision(db);
+
+const previewImport = db.transaction((parsed, digest) => {
+  const existingGlobals = countGlobalData();
+  const replacementRevisions = {};
+  const years = parsed.years.map(({ year, counts }) => {
+    const exists = Boolean(getYearRow(year));
+    if (exists) replacementRevisions[year] = importRevision(digest, year);
+    return { year, exists, ...counts };
+  });
+  for (const key of importCollectionNames) {
+    if (existingGlobals[key] && parsed.globals[key].length) {
+      replacementRevisions[key] = importRevision(digest, key);
+    }
+  }
+  return {
+    ok: true,
+    years,
+    collections: {
+      savings: {
+        existing: existingGlobals.savings,
+        count: parsed.globals.savings.length,
+        items: parsed.globals.savings.reduce((total, goal) => total + goal.items.length, 0),
+      },
+      subscriptions: {
+        existing: existingGlobals.subscriptions,
+        count: parsed.globals.subscriptions.length,
+        limit: MAX_SUBSCRIPTIONS,
+      },
+    },
+    replacementRevisions,
+    warnings: parsed.warnings,
+  };
+});
+
+function validReplacementRevisions(revisions) {
+  if (!revisions || typeof revisions !== 'object' || Array.isArray(revisions)) return false;
+  const entries = Object.entries(revisions);
+  return entries.length <= IMPORT_LIMITS.sheets + importCollectionNames.length && entries.every(([key, value]) =>
+    (/^(?:0|[1-9]\d{0,3})$/.test(key) || importCollectionNames.includes(key)) &&
+    typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+  );
+}
 
 app.post('/api/import/validate', async (req,res)=>{
   if (guardKeyMismatch(res)) return;
@@ -1084,29 +1135,7 @@ app.post('/api/import/validate', async (req,res)=>{
   try {
     const parsed = parseImportTemplate(await loadImportWorkbook(data));
     if (!parsed.ok) return res.status(400).json(templateErrorBody(parsed));
-    const years = parsed.years.map(({ year }) => year);
-    const existing = years.length
-      ? db.prepare(`SELECT year FROM years WHERE year IN (${years.map(() => '?').join(',')})`).all(...years)
-      : [];
-    const existingSet = new Set(existing.map((row) => row.year));
-    const existingGlobals = countGlobalData();
-    res.json({
-      ok: true,
-      years: parsed.years.map(({ year, counts }) => ({ year, exists: existingSet.has(year), ...counts })),
-      collections: {
-        savings: {
-          existing: existingGlobals.savings,
-          count: parsed.globals.savings.length,
-          items: parsed.globals.savings.reduce((total, goal) => total + goal.items.length, 0),
-        },
-        subscriptions: {
-          existing: existingGlobals.subscriptions,
-          count: parsed.globals.subscriptions.length,
-          limit: MAX_SUBSCRIPTIONS,
-        },
-      },
-      warnings: parsed.warnings,
-    });
+    res.json(previewImport(parsed, workbookDigest(data)));
   } catch (err) {
     if (respondImportLimit(res, err)) return;
     if (isSqliteBusyError(err)) return respondSqliteBusy(res);
@@ -1124,7 +1153,7 @@ app.post('/api/import', async (req,res)=>{
       message: 'Another import is currently running. Please wait and try again.',
     });
   }
-  const { name, data, overwriteYears, importYears, collections } = req.body || {};
+  const { name, data, overwriteYears, importYears, collections, replacementRevisions = {} } = req.body || {};
   if (!isImportFileName(name)) {
     return res.status(400).json({ ok: false, error: 'INVALID_NAME', message: 'Select an .xlsx file based on the Mopay import template.' });
   }
@@ -1135,6 +1164,9 @@ app.post('/api/import', async (req,res)=>{
       Array.isArray(collections) || Object.entries(collections).some(([key, mode]) =>
         !importCollectionNames.includes(key) || !['skip', 'add', 'append', 'replace'].includes(mode)))) {
     return res.status(400).json({ ok: false, error: 'INVALID_COLLECTION_SELECTION', message: 'Choose a valid import action.' });
+  }
+  if (!validReplacementRevisions(replacementRevisions)) {
+    return res.status(400).json({ ok: false, error: 'INVALID_REPLACEMENT_REVISIONS', message: 'Check the workbook again before replacing data.' });
   }
   const overwriteSet = new Set(
     Array.isArray(overwriteYears)
@@ -1170,6 +1202,20 @@ app.post('/api/import', async (req,res)=>{
       const modes = Object.fromEntries(importCollectionNames.map(key => [
         key, collections?.[key] ?? (collections === undefined && !counts[key] ? 'add' : 'skip'),
       ]));
+      const replacements = [
+        ...sheets.map(({ year }) => year).filter(year => overwriteSet.has(year)),
+        ...importCollectionNames.filter(key => modes[key] === 'replace' && parsed.globals[key].length),
+      ];
+      if (replacements.length) {
+        const digest = workbookDigest(data);
+        if (replacements.some(key => !replacementRevisions[key] ||
+            replacementRevisions[key] !== importRevision(digest, key))) {
+          return {
+            error: 'IMPORT_PREVIEW_STALE',
+            message: 'The import preview is out of date. Review the current data and confirm replacement again.',
+          };
+        }
+      }
       // Older clients use add only for an empty collection. Append is an explicit choice.
       const conflicts = importCollectionNames.filter(key =>
         modes[key] === 'add' && counts[key] && parsed.globals[key].length

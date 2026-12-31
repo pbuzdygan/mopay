@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useEffect, useState } from 'react';
 import { ModalBase } from './ModalBase';
 import { useAppStore } from '../../store';
-import { Api } from '../../api';
+import { Api, ApiError } from '../../api';
 import { Button, Callout, Icon } from '../ui';
 
 export function ExportModal(){
@@ -42,8 +42,8 @@ export function ExportModal(){
     try {
       await Api.exportWorkbook({ years: sel, savings, subscriptions });
       setMessage({ type: 'ok', text: 'Export completed.' });
-    } catch {
-      setMessage({ type: 'err', text: 'Export failed. Please try again.' });
+    } catch (error) {
+      setMessage({ type: 'err', text: error instanceof ApiError ? error.message : 'Export failed. Please try again.' });
     } finally {
       setIsExporting(false);
     }

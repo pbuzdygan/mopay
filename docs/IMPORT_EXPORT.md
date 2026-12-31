@@ -65,6 +65,10 @@ After validation, choose an action for each worksheet. The preview shows what th
 
 Each action is independent. For example, add Savings while replacing Subscriptions in the same import. Empty or missing global sheets leave the corresponding collections alone. All selected data is imported in one database transaction.
 
+If data selected for replacement changes after preview, Mopay refreshes the preview. Review the current data, select the actions again and confirm replacement. The import applies no changes until the revised selection is submitted.
+
+API clients must send the applicable `replacementRevisions` from `/api/import/validate` with a replacement request to `/api/import`. The keys are year numbers as strings, `savings` and `subscriptions`. A missing or stale revision returns HTTP 409 `IMPORT_PREVIEW_STALE`. Validate the same workbook again and confirm the replacement before retrying.
+
 ### Older files and upgrades
 
 Mopay imports its earlier templates with Savings blocks inside yearly sheets. The preview groups those goals into a single Savings collection and identifies the source years. If the file contains both legacy Savings blocks and a populated `Savings` sheet, keep one source. For an older styled export titled `Mopay Export YYYY`, copy the data into the current template.
@@ -88,4 +92,8 @@ Validation and import share one parser slot. The authenticated JSON body limit r
 Members are streamed and counted before ExcelJS parsing, then rebuilt with checked names/content to avoid differing ZIP filename interpretations. No archive is extracted. DTDs, encrypted/unsupported archives, duplicate/traversal paths and excessively long/deep member names are rejected. Worksheet rows without cell values and the optional `<dimension>` element are removed before any check (LibreOffice writes such rows up to row 1048576 after rows are deleted); all budgets then apply to exactly the rebuilt content ExcelJS receives, so sparse rows holding values and merged ranges still count toward the limits. An additional sheet-ID bound prevents pathological sparse allocation; returned model IDs are normalized internally. Parsing runs in a worker without inherited environment credentials; its heap bound complements byte budgets and is not an operating-system memory limit.
 
 Excessive files return `413 IMPORT_LIMIT_EXCEEDED`; concurrent parsing returns `429 IMPORT_BUSY` with `Retry-After: 1`; the deadline returns `408 IMPORT_TIMEOUT`. Existing `423 IMPORT_IN_PROGRESS` protects a running import. Both endpoints apply the same limits before database writes. Split oversized workbooks by year or remove unused content before retrying. The two global worksheets count toward the worksheet limit. Use a SQLite backup for a full restore if one global collection exceeds the import limits.
+
+## XLSX export limits
+
+Mopay estimates the size of the selected years and collections before building a workbook. Selections above 40,000 estimated cells, including an allowance for tag notes and headers, return `413 EXPORT_LIMIT_EXCEEDED`. Export fewer years or collections in each file. Use a consistent SQLite backup for a full copy or if an individual year or collection exceeds the export limit.
 

@@ -1,5 +1,17 @@
 # Container security assessment
 
+## v2.1.1 local verification
+
+Trivy 0.77.0 scanned the Linux/amd64 candidate `sha256:b00fd1ef973ae3c55c3e55b7ef7ff5fc4faa99de43b24d0f79e9f7ac8c915f30` on 2026-12-31 using the database updated at 07:08 UTC. The image uses Node.js 24.24.0 and Debian 12.15. Trivy reported 215 Debian package/advisory matches, including 11 High and 1 Critical. The fixable High/Critical gate passed with zero findings, the npm audits returned zero findings, and the CycloneDX 1.7 SBOM contains 250 components.
+
+| Installed package or source | Debian Bookworm disposition |
+| --- | --- |
+| `zlib1g` | The flagged MiniZip component is absent from Bookworm's `zlib` build. [CVE-2023-45853](https://security-tracker.debian.org/tracker/CVE-2023-45853) |
+| `dpkg`, `gzip`, `acl`, `systemd`, `perl` | Debian has postponed fixes for Bookworm. The `gzip` fix is available in Trixie. [dpkg](https://security-tracker.debian.org/tracker/CVE-2026-91094) · [gzip](https://security-tracker.debian.org/tracker/CVE-2026-41992) · [acl](https://security-tracker.debian.org/tracker/CVE-2026-54369) · [systemd](https://security-tracker.debian.org/tracker/CVE-2026-16742) · [perl](https://security-tracker.debian.org/tracker/CVE-2026-9538) |
+| `glibc`, `ncurses` | The tracked Bookworm packages are still affected and Debian lists no Bookworm fix. Debian classifies the ncurses issue as minor. [glibc](https://security-tracker.debian.org/tracker/CVE-2026-146838) · [ncurses](https://security-tracker.debian.org/tracker/CVE-2025-69720) |
+
+All 18 container tests passed. A network-isolated test created an encrypted Savings database with the 2.0.3 application code, backed it up while WAL was active, ran 2.1.1 twice, and restored the backup under 2.0.3. It verified the original goals and item, SQLite integrity and foreign keys, SQLite 3.53.4 and database mode `0600`. These results apply to the local candidate and disposable fixture.
+
 ## v2.0.3 local verification
 
 Trivy 0.77.0 scanned the Linux/amd64 candidate `sha256:eb5ce1304de812e325a114e609232b963487283d489f674e2452274f540b02a7` using the 2026-12-19 vulnerability database. The image uses Node 24.24.0 and updated Bookworm packages. Trivy reported 213 package/advisory matches, including 9 High and 1 Critical, with no fixes reported for the installed package versions. The release gate for fixable High and Critical findings passed. The Critical match is CVE-2023-45853. Debian documents that Bookworm's zlib does not build the affected MiniZip component. [Debian tracker](https://security-tracker.debian.org/tracker/CVE-2023-45853)

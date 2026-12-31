@@ -7,6 +7,7 @@ import { GLOBAL_SHEETS, globalSheetTitle, ledgerExportTitle, NOTE_ONLY_TAG_FILL 
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const CURRENCY_FORMAT = '#,##0.00';
+const MAX_EXPORT_CELLS = 40_000;
 
 const palette = {
   accent: '6667AB',
@@ -273,13 +274,37 @@ function subscriptionRows() {
   });
 }
 
+function checkExportBudget(years, savings, subscriptions) {
+  const ledgerCounts = db.prepare(`SELECT
+    (SELECT COUNT(*) FROM entries WHERE year_id=@id) AS entries,
+    (SELECT COUNT(*) FROM entry_groups WHERE year_id=@id) AS groups,
+    (SELECT COUNT(*) FROM entry_tags t JOIN entries e ON e.id=t.entry_id WHERE e.year_id=@id) AS tags`);
+  let cells = 0;
+  for (const { id } of years) {
+    const { entries, groups, tags } = ledgerCounts.get({ id });
+    // Include title and header cells, and reserve extra space for Excel notes.
+    cells += 40 + entries * (MONTHS.length + 2) + groups + tags * 4;
+  }
+  if (savings) {
+    const { count } = db.prepare('SELECT (SELECT COUNT(*) FROM savings_goals) + (SELECT COUNT(*) FROM savings_items) AS count').get();
+    cells += (count + 3) * GLOBAL_SHEETS.savings.headers.length;
+  }
+  if (subscriptions) {
+    const { count } = db.prepare('SELECT COUNT(*) AS count FROM subscriptions').get();
+    cells += (count + 3) * GLOBAL_SHEETS.subscriptions.headers.length;
+  }
+  if (cells > MAX_EXPORT_CELLS) {
+    throw Object.assign(new Error('Workbook exceeds export limits'), { code: 'EXPORT_LIMIT_EXCEEDED' });
+  }
+}
+
 export const exportYearsToWorkbook = db.transaction((years, { savings = true, subscriptions = true } = {}) => {
+  const yearLookup = db.prepare('SELECT year, id FROM years WHERE year=?');
+  const selectedYears = years.map(year => yearLookup.get(year)).filter(Boolean);
+  checkExportBudget(selectedYears, savings, subscriptions);
   const workbook = new ExcelJS.Workbook();
-  const yearLookup = db.prepare('SELECT id FROM years WHERE year=?');
 
-  for (const year of years) {
-    if (!yearLookup.get(year)) continue;
-
+  for (const { year } of selectedYears) {
     const sheet = workbook.addWorksheet(String(year));
     sheet.mergeCells(1, 1, 1, 8);
     const headCell = sheet.getCell(1, 1);

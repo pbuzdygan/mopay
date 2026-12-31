@@ -34,9 +34,10 @@ type ImportYear = {
 };
 
 type ImportMessage = { type: 'ok' | 'err'; text: string; issues?: ImportIssue[]; hiddenIssues?: number };
+type ImportFile = { name: string; data: string };
 
 type ParsedImportError =
-  | { kind: 'overwrite_required'; years: number[]; message: string }
+  | { kind: 'refresh_preview'; message: string }
   | { kind: 'import_in_progress'; message: string }
   | { kind: 'sqlite_busy'; message: string }
   | { kind: 'auth'; message: string }
@@ -83,14 +84,14 @@ function parseImportError(error: unknown): ParsedImportError {
   if (code === 'OVERWRITE_REQUIRED') {
     const years = parseYears(body.years);
     return {
-      kind: 'overwrite_required',
-      years,
+      kind: 'refresh_preview',
       message:
         years.length > 0
           ? `Years already in Mopay: ${years.join(', ')}. Choose Skip or Replace.`
           : 'One or more selected years already exist. Choose Skip or Replace.',
     };
   }
+  if (code === 'IMPORT_PREVIEW_STALE') return { kind: 'refresh_preview', message };
   if (code === 'IMPORT_IN_PROGRESS') {
     return { kind: 'import_in_progress', message: message || 'Another import is currently running. Please wait.' };
   }
@@ -170,7 +171,7 @@ export function ImportModal() {
   const [warnings, setWarnings] = useState<ImportIssue[]>([]);
   const [isValidating, setIsValidating] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
-  const [payload, setPayload] = useState<null | { name: string; data: string }>(null);
+  const [payload, setPayload] = useState<null | (ImportFile & { replacementRevisions: Record<string, string> })>(null);
   const [years, setYears] = useState<ImportYear[]>([]);
   const [confirmReplacement, setConfirmReplacement] = useState(false);
   const [collections, setCollections] = useState<ImportCollections>({});
@@ -227,17 +228,54 @@ export function ImportModal() {
     });
   }
 
-  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
-    const file = event.target.files?.[0];
-    event.currentTarget.value = '';
-    if (!file) return;
-    setMessage(null);
+  function clearPreview() {
     setYears([]);
     setCollections({});
     setCollectionModes(skipCollections);
     setWarnings([]);
     setPayload(null);
     setConfirmReplacement(false);
+  }
+
+  async function loadPreview(file: ImportFile, notice?: string) {
+    const result = await Api.validateImportTemplate(file);
+    const nextYears: ImportYear[] = (result.years ?? []).map((item: Omit<ImportYear, 'mode'>) => ({
+      ...item,
+      mode: item.exists ? 'skip' : 'append',
+    }));
+    const nextCollections: ImportCollections = result.collections ?? {};
+    setYears(nextYears);
+    setCollections(nextCollections);
+    setCollectionModes({
+      savings: nextCollections.savings?.count && !nextCollections.savings.existing ? 'append' : 'skip',
+      subscriptions: nextCollections.subscriptions?.count && !nextCollections.subscriptions.existing ? 'append' : 'skip',
+    });
+    setWarnings(parseIssues(result.warnings));
+    setPayload({ ...file, replacementRevisions: result.replacementRevisions ?? {} });
+    if (!nextYears.length && !collectionKeys.some(key => nextCollections[key]?.count)) {
+      setMessage({ type: 'err', text: 'The workbook has no data to import.' });
+    } else if (notice) {
+      setMessage({ type: 'err', text: notice });
+    }
+  }
+
+  function showValidationError(error: unknown) {
+    const parsed = parseImportError(error);
+    if (parsed.kind === 'invalid_template') {
+      setMessage({ type: 'err', text: parsed.message, issues: parsed.issues, hiddenIssues: parsed.hiddenIssues });
+    } else if (parsed.kind === 'other' && !(error instanceof ApiError && typeof error.body?.message === 'string')) {
+      setMessage({ type: 'err', text: 'Invalid template structure. Check Guide' });
+    } else {
+      setMessage({ type: 'err', text: parsed.message });
+    }
+  }
+
+  async function handleFileChange(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.currentTarget.value = '';
+    if (!file) return;
+    setMessage(null);
+    clearPreview();
 
     // Any file name is fine (e.g. "mopay_import_template (1).xlsx"); the server checks the content.
     if (!isXlsxName(file.name)) {
@@ -251,33 +289,9 @@ export function ImportModal() {
     try {
       setIsValidating(true);
       const data = await toBase64(file);
-      const result = await Api.validateImportTemplate({ name: file.name, data });
-      const nextYears = (result?.years ?? []).map((item: Omit<ImportYear, 'mode'>) => ({
-        ...item,
-        mode: item.exists ? 'skip' : 'append',
-      }));
-      const nextCollections: ImportCollections = result?.collections ?? {};
-      setYears(nextYears);
-      setCollections(nextCollections);
-      setCollectionModes({
-        savings: nextCollections.savings?.count && !nextCollections.savings.existing ? 'append' : 'skip',
-        subscriptions: nextCollections.subscriptions?.count && !nextCollections.subscriptions.existing ? 'append' : 'skip',
-      });
-      setWarnings(parseIssues(result?.warnings));
-      setPayload({ name: file.name, data });
-      if (!nextYears.length && !collectionKeys.some(key => nextCollections[key]?.count)) {
-        setMessage({ type: 'err', text: 'The workbook has no data to import.' });
-      }
+      await loadPreview({ name: file.name, data });
     } catch (error) {
-      const parsed = parseImportError(error);
-      if (parsed.kind === 'invalid_template') {
-        setMessage({ type: 'err', text: parsed.message, issues: parsed.issues, hiddenIssues: parsed.hiddenIssues });
-      } else if (parsed.kind === 'other' && !(error instanceof ApiError && typeof error.body?.message === 'string')) {
-        // Unknown failures without a server explanation keep the generic hint.
-        setMessage({ type: 'err', text: 'Invalid template structure. Check Guide' });
-      } else {
-        setMessage({ type: 'err', text: parsed.message });
-      }
+      showValidationError(error);
     } finally {
       setIsValidating(false);
     }
@@ -337,12 +351,7 @@ export function ImportModal() {
         ...(result.collections?.subscriptions ? [plural(result.collections.subscriptions, 'subscription')] : []),
       ];
       setMessage({ type: 'ok', text: imported.length ? `Imported ${imported.join(', ')}.` : 'No data imported.' });
-      setYears([]);
-      setCollections({});
-      setCollectionModes(skipCollections);
-      setWarnings([]);
-      setPayload(null);
-      setConfirmReplacement(false);
+      clearPreview();
     } catch (err) {
       if (err instanceof ApiError && err.body?.error === 'SUBSCRIPTION_LIMIT' && subscriptions &&
           typeof err.body.existing === 'number' && typeof err.body.limit === 'number') {
@@ -354,14 +363,13 @@ export function ImportModal() {
         return;
       }
       const parsed = parseImportError(err);
-      if (parsed.kind === 'overwrite_required') {
-        if (parsed.years.length > 0) {
-          setYears((prev) =>
-            prev.map((item) => (parsed.years.includes(item.year) ? { ...item, exists: true, mode: 'skip' } : item))
-          );
+      if (parsed.kind === 'refresh_preview') {
+        clearPreview();
+        try {
+          await loadPreview({ name: payload.name, data: payload.data }, parsed.message);
+        } catch (error) {
+          showValidationError(error);
         }
-        setConfirmReplacement(false);
-        setMessage({ type: 'err', text: parsed.message });
         return;
       }
       if (parsed.kind === 'invalid_template') {
@@ -499,7 +507,7 @@ export function ImportModal() {
               Import
             </Button>
           ) : (
-            <Button variant="primary" icon="table-import" loading={isValidating} onClick={handleImportClick}>
+            <Button variant="primary" icon="table-import" disabled={isImporting} loading={isValidating} onClick={handleImportClick}>
               Choose XLSX file
             </Button>
           )}

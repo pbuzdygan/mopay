@@ -85,6 +85,7 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
     if (method === 'POST' && path === '/api/export') return route.fulfill({ body: Buffer.from('synthetic export'), contentType: XLSX });
     // Import: the workbook is synthetic; validation reports 2026 as existing and 2027 as new.
     if (method === 'POST' && path === '/api/import/validate') {
+      const refreshed = writes.filter(write => write.path === path && write.body.name === body.name).length > 1;
       return ok({
         ok: true,
         years: ['globals.xlsx', 'at-limit.xlsx'].includes(body.name) ? [] : [
@@ -97,6 +98,9 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
             ? { count: 2, existing: 499, limit: 500 }
             : { count: 1, existing: body.name === 'globals.xlsx' ? 4 : 0, limit: 500 },
         },
+        replacementRevisions: body.name === 'globals.xlsx'
+          ? { savings: 'b'.repeat(64), subscriptions: 'd'.repeat(64) }
+          : { 2026: (refreshed ? 'c' : 'a').repeat(64), savings: 'b'.repeat(64) },
         warnings: [{ sheet: '2027', message: 'template example rows will be imported as real data: group "Example name". Delete them if not needed.' }],
       });
     }
@@ -1476,6 +1480,11 @@ for (const mobile of [false, true]) {
       const exportDialog = ui.dialog(page, 'Export data');
       await exportDialog.getByRole('button', { name: '2026', exact: true }).click();
       await screenshot(page, `${name}-export`);
+      const limitMessage = 'This export selection is too large. Export fewer years or collections at a time, or use a SQLite backup for a full copy.';
+      api.failNext('POST', /^\/api\/export$/, 413, { error: 'EXPORT_LIMIT_EXCEEDED', message: limitMessage });
+      await exportDialog.getByRole('button', { name: 'Export', exact: true }).click();
+      w = await expectWrite(api, w, 'POST', '/api/export', { years: [2026], savings: true, subscriptions: true });
+      await exportDialog.getByRole('alert').filter({ hasText: limitMessage }).waitFor();
       const exportDownload = page.waitForEvent('download');
       await exportDialog.getByRole('button', { name: 'Export', exact: true }).click();
       assert.equal((await exportDownload).suggestedFilename(), 'mopay_export.xlsx');
@@ -1667,7 +1676,10 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     // cleared at once before) and keeps the selection and confirmation for the retry.
     api.failNext('POST', /^\/api\/import$/, 423, { ok: false, error: 'IMPORT_IN_PROGRESS', message: 'Another import is currently running. Please wait and try again.' });
     await confirm.click();
-    const request = { name: 'mopay_import_template.xlsx', data: workbook.toString('base64'), overwriteYears: [2026], importYears: [2026, 2027], collections: { savings: 'skip', subscriptions: 'append' } };
+    const request = {
+      name: 'mopay_import_template.xlsx', data: workbook.toString('base64'), overwriteYears: [2026], importYears: [2026, 2027],
+      collections: { savings: 'skip', subscriptions: 'append' }, replacementRevisions: { 2026: 'a'.repeat(64), savings: 'b'.repeat(64) },
+    };
     w = await expectWrite(api, w, 'POST', '/api/import', request);
     const failure = dialog.getByRole('alert').filter({ hasText: 'Another import is currently running. Please wait and try again.' });
     await failure.waitFor();
@@ -1675,8 +1687,22 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await page.waitForTimeout(5500);
     assert.equal(await failure.isVisible(), true);
     assert.equal(await agree.isChecked(), true);
+    const staleMessage = 'The import preview is out of date. Review the current data and confirm replacement again.';
+    api.failNext('POST', /^\/api\/import$/, 409, { ok: false, error: 'IMPORT_PREVIEW_STALE', message: staleMessage });
     await confirm.click();
     w = await expectWrite(api, w, 'POST', '/api/import', request);
+    w = await expectWrite(api, w, 'POST', '/api/import/validate', { name: request.name, data: request.data });
+    await dialog.getByRole('alert').filter({ hasText: staleMessage }).waitFor();
+    assert.equal(await action(2026).inputValue(), 'skip');
+    assert.equal(await agree.count(), 0);
+    await action(2026).selectOption('replace');
+    assert.equal(await agree.isChecked(), false);
+    assert.equal(await confirm.isDisabled(), true);
+    await agree.check();
+    await confirm.click();
+    w = await expectWrite(api, w, 'POST', '/api/import', {
+      ...request, replacementRevisions: { ...request.replacementRevisions, 2026: 'c'.repeat(64) },
+    });
     await dialog.getByRole('status').filter({ hasText: 'Imported 2 years, 1 subscription.' }).waitFor();
     await chooseFile('at-limit.xlsx');
     w = await expectWrite(api, w, 'POST', '/api/import/validate', { name: 'at-limit.xlsx', data: workbook.toString('base64') });
@@ -1704,6 +1730,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await expectWrite(api, w, 'POST', '/api/import', {
       ...globalRequest, overwriteYears: [], importYears: [],
       collections: { savings: 'append', subscriptions: 'replace' },
+      replacementRevisions: { savings: 'b'.repeat(64), subscriptions: 'd'.repeat(64) },
     });
     await dialog.getByRole('status').filter({ hasText: 'Imported 1 savings goal, 1 subscription.' }).waitFor();
     await ui.closeDialog(page).click();
