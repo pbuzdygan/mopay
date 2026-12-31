@@ -76,7 +76,7 @@ export function SubscriptionCalendar({ month, today, selected, loading, events, 
               <button type="button" className="subscription-agenda-item" onClick={() => onOpen(item.id)}>
                 <strong>{item.name}</strong>
                 <span className={event.kind === 'cancel' ? 'subscription-warning' : undefined}>
-                  {eventLabels[event.kind]}{hasPrice && ` · ${priceText(item.priceMinor)}`}
+                  {eventLabels[event.kind]}{hasPrice && ` · ${priceText(item.priceMinor, item.currency)}`}
                 </span>
               </button>
             </li>;

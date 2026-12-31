@@ -6,6 +6,8 @@
 .subscription-summary > div + div { border-left: 1px solid var(--border); }
 .subscription-summary dt { color: var(--text-2); font-size: var(--fs-small); }
 .subscription-summary dd { margin: 3px 0 0; font-size: var(--fs-h3); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.subscription-summary.has-multiple-currencies { grid-template-columns: repeat(2, minmax(0, 1fr)) minmax(0, 3fr); }
+.subscription-monthly-total dd { display: flex; flex-wrap: wrap; column-gap: var(--sp-16); row-gap: var(--sp-4); }
 .subscription-list-actions { display: none; justify-content: flex-end; }
 .subscription-list-actions:has(> button) { display: flex; }
 .subscription-list-actions button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-text); }
@@ -76,6 +78,27 @@
 .subscription-agenda > p { padding-top: 0; color: var(--text-2); }
 .subscription-agenda-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-4) var(--sp-12); padding: var(--sp-8) var(--sp-12); text-align: left; }
 .subscription-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-12); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.subscription-price-fields { display: grid; grid-template-columns: minmax(0, 2fr) minmax(4.5rem, 1fr); align-items: end; gap: var(--sp-8); }
+.subscription-start-field { justify-content: flex-end; }
+.subscription-currency-picker { position: relative; }
+.subscription-currency-picker input { padding-inline-end: 25px; }
+.subscription-currency-chevron { position: absolute; inset-inline-end: 6px; bottom: calc((var(--control-h) - 16px) / 2); pointer-events: none; }
+.subscription-currency-popup {
+  position: absolute;
+  z-index: var(--z-menu);
+  inset-inline-end: 0;
+  top: calc(100% + 4px);
+  min-width: max(100%, 8rem);
+  max-height: 12rem;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+}
+.subscription-currency-popup ul { list-style: none; margin: 0; padding: var(--sp-4); }
+.subscription-currency-popup :is(li, span) { display: block; padding: var(--sp-8); }
+.subscription-currency-popup li { cursor: pointer; border-radius: var(--r-sm); }
+.subscription-currency-popup li:is(:hover, [aria-selected="true"]) { background: var(--accent-soft); }
 .subscription-field-wide { grid-column: 1 / -1; }
 .subscription-extra summary { color: var(--accent-text); cursor: pointer; }
 .subscription-extra .ui-field { margin-top: var(--sp-8); }
@@ -93,6 +116,9 @@
 .subscription-calendar-download { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-8); color: var(--text-2); font-size: var(--fs-small); }
 
 @media (max-width: 959px) {
+  .subscription-currency-popup li { min-height: 44px; }
+  .subscription-summary.has-multiple-currencies { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .subscription-summary.has-multiple-currencies > .subscription-monthly-total { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); }
   .subscription-summary > div { padding: var(--sp-8); }
   .subscription-summary dt { font-size: var(--fs-caption); }
   .subscription-summary dd { font-size: var(--fs-body); }

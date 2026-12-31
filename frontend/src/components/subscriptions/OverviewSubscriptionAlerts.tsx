@@ -35,7 +35,7 @@ export function OverviewSubscriptionAlerts({ data }: { data: SubscriptionData | 
                 </span>
                 {item.priceMinor !== null && (
                   <span className="overview-subscription-cost">
-                    <strong>{priceText(item.priceMinor)}</strong>
+                    <strong>{priceText(item.priceMinor, item.currency)}</strong>
                     <small>{item.kind === 'trial' ? 'Possible charge' : 'Renewal price'}</small>
                   </span>
                 )}

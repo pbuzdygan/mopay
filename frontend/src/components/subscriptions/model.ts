@@ -1,11 +1,21 @@
 export type SubscriptionView = 'list' | 'calendar';
 export type CycleMonths = 1 | 3 | 12;
 
+export const subscriptionCurrencies = [
+  'USD', 'EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'AUD', 'CHF', 'PLN', 'INR',
+  'HKD', 'SGD', 'SEK', 'NOK', 'DKK', 'NZD', 'MXN', 'BRL', 'ZAR', 'CZK',
+] as const;
+export type SubscriptionCurrency = typeof subscriptionCurrencies[number];
+export const isSubscriptionCurrency = (value: string): value is SubscriptionCurrency =>
+  subscriptionCurrencies.some(currency => currency === value);
+export const subscriptionPriceScale = (currency: SubscriptionCurrency) => currency === 'JPY' ? 1 : 100;
+
 export type SubscriptionInput = {
   name: string;
   kind: 'paid' | 'trial';
   cycleMonths: CycleMonths;
   priceMinor: number | null;
+  currency: SubscriptionCurrency;
   startOn: string;
   firstChargeOn: string | null;
   trialEndsOn: string | null;
@@ -16,7 +26,6 @@ export type SubscriptionInput = {
 
 export type Subscription = SubscriptionInput & {
   id: number;
-  currency: 'PLN';
   cancelledOn: string | null;
   nextAction: { kind: 'cancelled' | 'review' | 'cancel' | 'charge'; date: string | null };
 };
@@ -30,8 +39,18 @@ export const eventLabels: Record<SubscriptionEvent['kind'], string> = {
   cancel: 'Cancel by', 'trial-end': 'Trial ends', 'possible-charge': 'Possible first charge', charge: 'Planned charge',
 };
 
-const money = new Intl.NumberFormat('pl-PL', { style: 'currency', currency: 'PLN' });
-export const priceText = (minor: number | null) => minor === null ? 'Unknown' : money.format(minor / 100);
+const priceFormatters = new Map<SubscriptionCurrency, Intl.NumberFormat>();
+export function priceText(minor: number | null, currency: SubscriptionCurrency) {
+  if (minor === null) return 'Unknown';
+  let formatter = priceFormatters.get(currency);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('pl-PL', {
+      style: 'currency', currency, currencyDisplay: 'code',
+    });
+    priceFormatters.set(currency, formatter);
+  }
+  return formatter.format(minor / subscriptionPriceScale(currency));
+}
 const dayFormatter = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
 const monthFormatter = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 export const formatDay = (day: string) => dayFormatter.format(new Date(day));

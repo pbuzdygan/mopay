@@ -1,5 +1,25 @@
 # Changelog
 
+## v2.1.2
+
+### New Features
+
+- **Subscriptions** supports 20 currencies. Choose a currency beside the price or type its three-letter code. New subscriptions default to PLN. [Supported currencies](docs/SUBSCRIPTIONS.md)
+- **Monthly equivalent** shows a separate total for each currency used by active paid subscriptions. Prices use consistent currency codes throughout, such as `49,00 PLN`. Sorting by price groups subscriptions by currency.
+
+### Improvements
+
+- XLSX exports preserve subscription currencies and restore them on import. The **Savings** sheet uses `Target` and `Amount` in both exports and the template. Older Savings and Subscriptions workbooks remain importable. [Import and export guide](docs/IMPORT_EXPORT.md)
+- **Export data** starts with an empty selection. Savings and Subscriptions use icon buttons styled like the year buttons. A divider separates them from the years, and each worksheet can be exported on its own.
+
+### Bug Fixes
+
+- Fixed flashes during page reload. Locked sessions go straight to the PIN screen without briefly showing the app navigation. Valid sessions reopen the app without showing the PIN screen. The loading message appears only when startup takes longer.
+
+### Upgrade Notes
+
+- Mopay updates the subscription database schema on startup. Existing subscriptions retain their prices in PLN.
+
 ## v2.1.1
 
 ### Security

@@ -3,6 +3,7 @@ import db from './db.js';
 import { decryptToNumber } from './encryption.js';
 
 import { serializeSubscription } from './subscriptions.js';
+import { subscriptionPriceScale } from './subscriptionInput.js';
 import { GLOBAL_SHEETS, globalSheetTitle, ledgerExportTitle, NOTE_ONLY_TAG_FILL } from './workbookFormat.js';
 
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -241,8 +242,13 @@ function addGlobalSheet(workbook, definition, rows) {
   const header = sheet.addRow(headers);
   styleTableRow(header, 'header');
   applyAccentFillAndWhiteText(header);
-  const textColumns = name === GLOBAL_SHEETS.savings.name ? [1, 2, 3, 5] : [1, 2, 3, 4, 6, 7, 8, 9, 10, 11];
-  for (const values of rows) styleTableRow(sheet.addRow(values), 'body', textColumns);
+  const savings = name === GLOBAL_SHEETS.savings.name;
+  const textColumns = savings ? [1, 2, 3, 5] : [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12];
+  for (const values of rows) {
+    const row = sheet.addRow(values);
+    styleTableRow(row, 'body', textColumns);
+    if (!savings && values[11] === 'JPY') row.getCell(5).numFmt = '#,##0';
+  }
 }
 
 function savingsRows() {
@@ -269,8 +275,8 @@ function subscriptionRows() {
   return db.prepare('SELECT * FROM subscriptions ORDER BY id').all().map(row => {
     const item = serializeSubscription(row);
     return [item.name, item.kind, item.cycleMonths, item.startOn,
-      item.priceMinor === null ? null : item.priceMinor / 100, item.firstChargeOn,
-      item.cancelBy, item.trialEndsOn, item.manageUrl, item.notes, item.cancelledOn];
+      item.priceMinor === null ? null : item.priceMinor / subscriptionPriceScale(item.currency), item.firstChargeOn,
+      item.cancelBy, item.trialEndsOn, item.manageUrl, item.notes, item.cancelledOn, item.currency];
   });
 }
 

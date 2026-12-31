@@ -2,7 +2,12 @@ const zone = 'Europe/Warsaw';
 const dateFormatter = new Intl.DateTimeFormat('sv-SE', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
 export const subscriptionToday = (now = new Date()) => dateFormatter.format(now);
 export const MAX_SUBSCRIPTIONS = 500;
-const MAX_PRICE_MINOR = 100_000_000;
+const MAX_PRICE = 1_000_000;
+const currencies = new Set([
+  'USD', 'EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'AUD', 'CHF', 'PLN', 'INR',
+  'HKD', 'SGD', 'SEK', 'NOK', 'DKK', 'NZD', 'MXN', 'BRL', 'ZAR', 'CZK',
+]);
+export const subscriptionPriceScale = (currency) => currency === 'JPY' ? 1 : 100;
 
 const iso = (date) => date.toISOString().slice(0, 10);
 export const validDate = (value) => {
@@ -44,13 +49,17 @@ export function nextCharge(item, today) {
 export function parseSubscription(body, today, previous, { restore = false } = {}) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return { error: 'Invalid subscription' };
   const { kind, cycleMonths, priceMinor = null, startOn, firstChargeOn = null, trialEndsOn = null, cancelBy = null, manageUrl = null, notes = '' } = body;
+  const { currency = previous?.currency ?? 'PLN' } = body;
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   if (!name || name.length > 80 || /[\u0000-\u001f\u007f]/.test(name)) return { field: 'name', error: 'Enter a name of up to 80 characters.' };
   if (!['paid', 'trial'].includes(kind)) return { field: 'kind', error: 'Choose a subscription type and billing cycle.' };
   if (![1, 3, 12].includes(cycleMonths)) return { field: 'cycleMonths', error: 'Choose a subscription type and billing cycle.' };
+  if (!currencies.has(currency)) return { field: 'currency', error: 'Choose a supported currency.' };
+  const scale = subscriptionPriceScale(currency);
   if ((kind === 'paid' && priceMinor === null) ||
-      (priceMinor !== null && (!Number.isSafeInteger(priceMinor) || priceMinor < 0 || priceMinor > MAX_PRICE_MINOR))) {
-    return { field: 'priceMinor', error: 'Enter a price between 0 and 1,000,000 PLN with up to two decimal places.' };
+      (priceMinor !== null && (!Number.isSafeInteger(priceMinor) || priceMinor < 0 || priceMinor > MAX_PRICE * scale))) {
+    const precision = scale === 1 ? 'as a whole number' : 'with up to two decimal places';
+    return { field: 'priceMinor', error: `Enter a price between 0 and 1,000,000 ${currency} ${precision}.` };
   }
   if (!validDate(startOn)) return { field: 'startOn', error: 'Enter valid calendar dates.' };
   for (const [field, date] of Object.entries({ firstChargeOn, trialEndsOn, cancelBy })) {
@@ -84,6 +93,6 @@ export function parseSubscription(body, today, previous, { restore = false } = {
       return { field: 'manageUrl', error: 'Use an HTTP or HTTPS link without credentials (up to 1,000 characters).' };
     }
   }
-  return { value: { name, kind, cycleMonths, priceMinor, startOn, firstChargeOn, trialEndsOn, cancelBy, manageUrl: url?.href ?? null, notes: notes.trim() } };
+  return { value: { name, kind, cycleMonths, priceMinor, currency, startOn, firstChargeOn, trialEndsOn, cancelBy, manageUrl: url?.href ?? null, notes: notes.trim() } };
 }
 

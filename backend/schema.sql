@@ -68,7 +68,10 @@ CREATE TABLE IF NOT EXISTS subscriptions (
   kind TEXT NOT NULL CHECK(kind IN ('paid', 'trial')),
   cycle_months INTEGER NOT NULL CHECK(cycle_months IN (1, 3, 12)),
   price_minor TEXT,
-  currency TEXT NOT NULL DEFAULT 'PLN' CHECK(currency = 'PLN'),
+  currency TEXT NOT NULL DEFAULT 'PLN' CHECK(currency IN (
+    'USD', 'EUR', 'GBP', 'JPY', 'CNY', 'CAD', 'AUD', 'CHF', 'PLN', 'INR',
+    'HKD', 'SGD', 'SEK', 'NOK', 'DKK', 'NZD', 'MXN', 'BRL', 'ZAR', 'CZK'
+  )),
   start_on TEXT NOT NULL,
   first_charge_on TEXT,
   trial_ends_on TEXT,

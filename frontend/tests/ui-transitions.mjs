@@ -99,7 +99,7 @@ async function capture(page, name) {
 
 for (const mobile of [false, true]) {
   for (const theme of ['light', 'dark']) {
-    test(`${mobile ? 'mobile' : 'desktop'} ${theme}: PIN denial and monotonic unlock`, async () => {
+    test(`${mobile ? 'mobile' : 'desktop'} ${theme}: PIN denial, monotonic unlock and reload`, async () => {
       const browser = await chromium.launch();
       try {
         const page = await browser.newPage({
@@ -112,17 +112,31 @@ for (const mobile of [false, true]) {
         page.on('pageerror', error => errors.push(error.message));
         await page.addInitScript(() => {
           window.cspViolations = [];
+          window.bootUi = { shell: false, pin: false };
+          new MutationObserver(() => {
+            window.bootUi.shell ||= Boolean(document.querySelector('.app-shell'));
+            window.bootUi.pin ||= Boolean(document.querySelector('[data-testid="pin-card"]'));
+          }).observe(document, { childList: true, subtree: true });
           document.addEventListener('securitypolicyviolation', event => {
             window.cspViolations.push(`${event.effectiveDirective}: ${event.blockedURI}`);
           });
         });
         const pin = String(randomInt(10000000, 99999999));
         const token = randomBytes(32).toString('base64url');
+        let restoreGate;
+        let expired = false;
         await page.route('**/*', async route => {
           const url = new URL(route.request().url());
           if (url.hostname === 'mopay.test' && url.pathname === '/api/pin/verify') {
             const valid = route.request().postDataJSON().pin === pin;
             return route.fulfill({ status: valid ? 200 : 401, json: valid ? { ok: true, sessionToken: token } : { ok: false } });
+          }
+          if (url.hostname === 'mopay.test' && url.pathname === '/api/years') {
+            if (restoreGate) {
+              assert.equal(route.request().headers()['x-mopay-session'], token);
+              await restoreGate;
+            }
+            if (expired) return route.fulfill({ status: 401, json: { error: 'INVALID_SESSION' } });
           }
           return fixture(route);
         });
@@ -132,6 +146,10 @@ for (const mobile of [false, true]) {
         }, { theme });
         await page.goto('http://mopay.test/');
         await ui.pinInput(page).waitFor();
+        await page.reload();
+        await ui.pinInput(page).waitFor();
+        assert.deepEqual(await page.evaluate(() => window.bootUi), { shell: false, pin: true });
+        assert.equal(await ui.pinDialog(page).evaluate(node => getComputedStyle(node).opacity), '1');
         await page.waitForTimeout(600);
         const card = await page.locator(hooks.pinCard).boundingBox();
         assert.ok(card.x >= 0 && card.y >= 0 && card.x + card.width <= (mobile ? 390 : 1440), 'PIN card stays inside viewport');
@@ -154,6 +172,26 @@ for (const mobile of [false, true]) {
         assert.equal(await ui.currentSection(page), 'Overview');
         await ui.openSection(page, 'Expenses');
         await page.getByText('Test groceries', { exact: true }).waitFor();
+
+        const { promise, resolve } = Promise.withResolvers();
+        restoreGate = promise;
+        await page.reload();
+        try {
+          await page.getByText('Loading Mopay…', { exact: true }).waitFor();
+          assert.deepEqual(await page.evaluate(() => window.bootUi), { shell: false, pin: false });
+        } finally {
+          restoreGate = undefined;
+          resolve();
+        }
+        await ui.annualTotals(page).waitFor();
+        assert.deepEqual(await page.evaluate(() => window.bootUi), { shell: true, pin: false });
+        assert.equal(await ui.currentSection(page), 'Overview');
+
+        expired = true;
+        await page.reload();
+        await ui.pinInput(page).waitFor();
+        assert.deepEqual(await page.evaluate(() => window.bootUi), { shell: false, pin: true });
+        assert.equal(await page.evaluate(() => sessionStorage.getItem('pin-token')), null);
         assert.deepEqual(errors, []);
         assert.deepEqual(await page.evaluate(() => window.cspViolations), [], 'Existing UI produces no CSP violations');
       } finally {

@@ -41,9 +41,9 @@ export function serializeSubscription(row) {
 
 export function prepareSubscriptionInsert(db) {
   const insert = db.prepare(`INSERT INTO subscriptions
-    (name, kind, cycle_months, price_minor, start_on, first_charge_on, trial_ends_on, cancel_by,
+    (name, kind, cycle_months, price_minor, currency, start_on, first_charge_on, trial_ends_on, cancel_by,
      manage_url, notes, cancelled_on)
-    VALUES (@name, @kind, @cycleMonths, @priceMinor, @startOn, @firstChargeOn, @trialEndsOn, @cancelBy,
+    VALUES (@name, @kind, @cycleMonths, @priceMinor, @currency, @startOn, @firstChargeOn, @trialEndsOn, @cancelBy,
             @manageUrl, @notes, @cancelledOn)`);
   return ({ cancelledOn = null, ...value }) =>
     insert.run({ ...value, priceMinor: encryptNumber(value.priceMinor), cancelledOn });
@@ -59,7 +59,7 @@ export function subscriptionsRouter(db, guardKeyMismatch) {
   const count = db.prepare('SELECT COUNT(*) AS count FROM subscriptions');
   const insert = prepareSubscriptionInsert(db);
   const update = db.prepare(`UPDATE subscriptions
-    SET name=@name, kind=@kind, cycle_months=@cycleMonths, price_minor=@priceMinor, start_on=@startOn,
+    SET name=@name, kind=@kind, cycle_months=@cycleMonths, price_minor=@priceMinor, currency=@currency, start_on=@startOn,
         first_charge_on=@firstChargeOn, trial_ends_on=@trialEndsOn, cancel_by=@cancelBy, manage_url=@manageUrl, notes=@notes
     WHERE id=@id AND cancelled_on IS NULL`);
   const create = db.transaction((value) => count.get().count >= MAX_SUBSCRIPTIONS ? null : insert(value).lastInsertRowid);
