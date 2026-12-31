@@ -1,10 +1,14 @@
 # Subscriptions
 
-Open **Subscriptions** in the sidebar or under **More** on phones. Add a **Paid** or **Trial** subscription, choose a billing cycle, and enter the start date and any charge dates you know. Price is in PLN. The monthly equivalent spreads active paid subscriptions across their billing cycles, so a yearly plan of 240 PLN contributes 20 PLN per month.
+Open **Subscriptions** in the sidebar or under **More** on phones. Add a **Paid** or **Trial** subscription, choose a billing cycle, and enter the start date and any charge dates you know. Select a currency beside the price or type its three-letter code. New subscriptions default to PLN. JPY prices use whole amounts.
+
+**Monthly equivalent** shows a separate total for each currency used by active paid subscriptions. A yearly plan of 240 EUR contributes 20 EUR per month. Each total uses the prices entered in that currency.
+
+Supported currencies are USD, EUR, GBP, JPY, CNY, CAD, AUD, CHF, PLN, INR, HKD, SGD, SEK, NOK, DKK, NZD, MXN, BRL, ZAR and CZK.
 
 Use the header search to find a subscription in either **List** or **Calendar**. The calendar shows planned charges, trial ends and cancellation deadlines. Select a day to see its events. These are projections. Record actual payments in **Expenses**.
 
-In **List**, sort by subscription name, billing cycle, price per cycle or next action. Click a desktop column heading to sort ascending, click again for descending, and click a third time to restore priority order. On phones, use **Sort by**. Unknown prices and unscheduled actions appear last when sorting by their columns.
+In **List**, sort by subscription name, billing cycle, price per cycle or next action. Click a desktop column heading to sort ascending, click again for descending, and click a third time to restore priority order. On phones, use **Sort by**. Price sorting groups subscriptions by currency and orders the amounts inside each group. Unknown prices and unscheduled actions appear last when sorting by their columns.
 
 For trials, enter the provider's **Cancel by** deadline. Review overdue entries and use **Keep subscription** to confirm the first actual paid charge, or cancel with the provider and then use **Mark cancelled** to archive the entry in Mopay. Use **Show archived** to see it again. A paid plan can have one cancellation deadline for its next renewal.
 

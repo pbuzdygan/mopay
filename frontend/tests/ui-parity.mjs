@@ -129,8 +129,14 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
     if (method === 'POST' && path === '/api/years') { state.years = [...state.years, body.year].sort(); return ok(); }
     if (method === 'POST' && path === '/api/subscriptions') {
       const newId = nextId++;
-      state.subscriptions.push({ ...body, id: newId, currency: 'PLN', cancelledOn: null });
+      state.subscriptions.push({ currency: 'PLN', ...body, id: newId, cancelledOn: null });
       return ok({ id: newId });
+    }
+    if (method === 'PATCH' && /^\/api\/subscriptions\/\d+$/.test(path)) {
+      const item = state.subscriptions.find(item => item.id === Number(path.split('/')[3]));
+      if (!item) return route.fulfill({ status: 404, json: { error: 'Subscription not found' } });
+      Object.assign(item, body);
+      return ok();
     }
     if (method === 'POST' && /^\/api\/subscriptions\/\d+\/archive$/.test(path)) {
       state.subscriptions.find(item => item.id === Number(path.split('/')[3])).cancelledOn = '2026-10-09';
@@ -339,7 +345,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
   }, async ({ page, errors }) => {
     const card = ui.overviewCard(page, 'Subscriptions to review');
     await card.waitFor();
-    assert.deepEqual(await card.getByRole('listitem').locator('strong').allTextContents(), ['Film Studio', '49,00 zł', 'Cloud Notes', '49,00 zł']);
+    assert.deepEqual(await card.getByRole('listitem').locator('strong').allTextContents(), ['Film Studio', '49,00 PLN', 'Cloud Notes', '49,00 PLN']);
     const [month, alerts, spending, savings, predictability] = await Promise.all([
       ui.overviewCard(page, 'Month by month').boundingBox(),
       card.boundingBox(),
@@ -417,7 +423,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     }
     await page.getByRole('heading', { name: 'Subscriptions', exact: true }).waitFor();
     await page.getByRole('button', { name: /Cloud Vault/ }).waitFor();
-    await page.getByText(/^20,00\s+zł$/).waitFor();
+    await page.getByText(/^20,00\s+PLN$/).waitFor();
 
     await page.getByRole('button', { name: 'Add subscription', exact: true }).click();
     const form = ui.dialog(page, 'Add subscription');
@@ -474,6 +480,73 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await detail.waitFor({ state: 'detached' });
     await search.fill('');
     await page.getByText('No archived subscriptions', { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  }));
+
+  test(`${label}: subscription currencies stay separate in the monthly equivalent`, () => openApp({
+    ...context, width: context.mobile ? 390 : undefined,
+  }, async ({ page, api, errors }) => {
+    if (context.mobile) {
+      await ui.openMore(page);
+      await ui.more(page).getByRole('button', { name: 'Subscriptions', exact: true }).click();
+    } else await ui.openSection(page, 'Subscriptions');
+
+    const totals = page.locator('.subscription-monthly-total dd');
+    assert.match(await totals.textContent(), /^20,00\s+PLN$/);
+    await page.getByRole('button', { name: 'Add subscription', exact: true }).click();
+    const form = ui.dialog(page, 'Add subscription');
+    const currency = form.getByRole('combobox', { name: 'Currency' });
+    const options = form.getByRole('listbox', { name: 'Currencies' }).getByRole('option');
+    const price = form.getByRole('textbox', { name: 'Price per cycle' });
+    assert.equal(await currency.inputValue(), 'PLN');
+    const [priceBottom, currencyBottom, startBottom] = await form.evaluate(node =>
+      ['input[name="price"]', 'input[role="combobox"]', 'input[type="date"]']
+        .map(selector => node.querySelector(selector).getBoundingClientRect().bottom));
+    assert.ok(Math.abs(priceBottom - currencyBottom) < 1);
+    assert.ok(Math.abs(priceBottom - startBottom) < 1);
+    await form.getByLabel('Name', { exact: true }).fill('Foreign plan');
+    await form.getByLabel('Billing cycle').selectOption('12');
+    await price.fill('120,00');
+    await currency.click();
+    assert.equal(await options.count(), 20);
+    await screenshot(page, `subscriptions-${context.mobile ? 'mobile' : 'desktop'}-currency-picker`);
+    await currency.fill('zz');
+    await form.getByRole('status').getByText('No matching currency').waitFor();
+    await currency.press('Escape');
+    assert.equal(await currency.inputValue(), 'PLN');
+    await currency.fill('eu');
+    assert.deepEqual(await options.allTextContents(), ['EUR']);
+    if (context.mobile) await options.first().tap();
+    else await options.first().click();
+    await form.getByRole('button', { name: 'Add subscription', exact: true }).click();
+    await form.waitFor({ state: 'detached' });
+    await totals.getByText(/^10,00\s+EUR$/).waitFor();
+    assert.match(await totals.textContent(), /20,00\s+PLN/);
+    assert.equal(api.writes.at(-1).body.currency, 'EUR');
+    assert.equal(api.writes.at(-1).body.priceMinor, 12000);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await screenshot(page, `subscriptions-${context.mobile ? 'mobile' : 'desktop'}-currencies`);
+
+    await page.getByRole('button', { name: /Foreign plan.*EUR/ }).click();
+    await ui.dialog(page, 'Foreign plan').getByRole('button', { name: 'Edit', exact: true }).click();
+    const edit = ui.dialog(page, 'Edit subscription');
+    const editCurrency = edit.getByRole('combobox', { name: 'Currency' });
+    assert.equal(await editCurrency.inputValue(), 'EUR');
+    await editCurrency.fill('jpy');
+    await editCurrency.press('Enter');
+    assert.equal(await editCurrency.inputValue(), 'JPY');
+    assert.equal(await edit.getByRole('listbox', { name: 'Currencies' }).count(), 0);
+    const editedPrice = edit.getByRole('textbox', { name: 'Price per cycle' });
+    await editedPrice.fill('120.5');
+    await edit.getByRole('button', { name: 'Save changes' }).click();
+    await edit.getByRole('alert').getByText('Enter a whole number for JPY.').waitFor();
+    await expectNoWrite(api, 1);
+    await editedPrice.fill('1200');
+    await edit.getByRole('button', { name: 'Save changes' }).click();
+    await edit.waitFor({ state: 'detached' });
+    await totals.getByText(/^100\s+JPY$/).waitFor();
+    assert.equal(await totals.getByText(/EUR/).count(), 0);
+    assert.equal(api.writes.at(-1).body.priceMinor, 1200);
     assert.deepEqual(errors, []);
   }));
 
@@ -1478,17 +1551,40 @@ for (const mobile of [false, true]) {
       assert.equal(await ui.settingsSection(page, 'Display').count(), 0);
       await data.getByRole('button', { name: 'Export…', exact: true }).click();
       const exportDialog = ui.dialog(page, 'Export data');
+      const exportButton = exportDialog.getByRole('button', { name: 'Export', exact: true });
+      const savingsSheet = exportDialog.getByRole('button', { name: 'Savings', exact: true });
+      const subscriptionsSheet = exportDialog.getByRole('button', { name: 'Subscriptions', exact: true });
+      assert.equal(await savingsSheet.getAttribute('aria-pressed'), 'false');
+      assert.equal(await subscriptionsSheet.getAttribute('aria-pressed'), 'false');
+      assert.equal(await exportButton.isDisabled(), true);
       await exportDialog.getByRole('button', { name: '2026', exact: true }).click();
       await screenshot(page, `${name}-export`);
       const limitMessage = 'This export selection is too large. Export fewer years or collections at a time, or use a SQLite backup for a full copy.';
       api.failNext('POST', /^\/api\/export$/, 413, { error: 'EXPORT_LIMIT_EXCEEDED', message: limitMessage });
-      await exportDialog.getByRole('button', { name: 'Export', exact: true }).click();
-      w = await expectWrite(api, w, 'POST', '/api/export', { years: [2026], savings: true, subscriptions: true });
+      await exportButton.click();
+      w = await expectWrite(api, w, 'POST', '/api/export', { years: [2026], savings: false, subscriptions: false });
       await exportDialog.getByRole('alert').filter({ hasText: limitMessage }).waitFor();
       const exportDownload = page.waitForEvent('download');
-      await exportDialog.getByRole('button', { name: 'Export', exact: true }).click();
+      await exportButton.click();
       assert.equal((await exportDownload).suggestedFilename(), 'mopay_export.xlsx');
-      w = await expectWrite(api, w, 'POST', '/api/export', { years: [2026], savings: true, subscriptions: true });
+      w = await expectWrite(api, w, 'POST', '/api/export', { years: [2026], savings: false, subscriptions: false });
+      await savingsSheet.click();
+      await subscriptionsSheet.click();
+      assert.equal(await savingsSheet.getAttribute('aria-pressed'), 'true');
+      assert.equal(await subscriptionsSheet.getAttribute('aria-pressed'), 'true');
+      await exportDialog.getByRole('button', { name: 'Clear selection' }).click();
+      assert.equal(await exportButton.isDisabled(), true);
+      await (mobile ? subscriptionsSheet : savingsSheet).click();
+      const worksheetDownload = page.waitForEvent('download');
+      await exportButton.click();
+      assert.equal((await worksheetDownload).suggestedFilename(), 'mopay_export.xlsx');
+      w = await expectWrite(api, w, 'POST', '/api/export', { years: [], savings: !mobile, subscriptions: mobile });
+      await ui.closeDialog(page).click();
+      await exportDialog.waitFor({ state: 'detached' });
+      await data.getByRole('button', { name: 'Export…', exact: true }).click();
+      assert.equal(await savingsSheet.getAttribute('aria-pressed'), 'false');
+      assert.equal(await subscriptionsSheet.getAttribute('aria-pressed'), 'false');
+      assert.equal(await exportButton.isDisabled(), true);
       await ui.closeDialog(page).click();
       await exportDialog.waitFor({ state: 'detached' });
       // F32: template download from Settings and from the import dialog

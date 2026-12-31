@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { Api, ApiError } from '../../api';
 import { Button, Callout, Dialog, Input, Select, Textarea } from '../ui';
-import { cycles, offsetDay, type CycleMonths, type Subscription } from './model';
+import { CurrencyPicker } from './CurrencyPicker';
+import { cycles, isSubscriptionCurrency, offsetDay, subscriptionPriceScale, type CycleMonths, type Subscription } from './model';
 
 type Props = {
   today: string;
@@ -16,6 +17,7 @@ export function SubscriptionEditor({ today, item, keep, onClose, onSaved }: Prop
   const [start, setStart] = useState(item?.startOn ?? today);
   const [charge, setCharge] = useState(item?.firstChargeOn ?? (item ? '' : today));
   const [cancel, setCancel] = useState(keep ? '' : item?.cancelBy ?? '');
+  const [currency, setCurrency] = useState<string>(item?.currency ?? 'PLN');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const trial = kind === 'trial';
@@ -27,8 +29,14 @@ export function SubscriptionEditor({ today, item, keep, onClose, onSaved }: Prop
     const form = new FormData(event.currentTarget);
     const read = (field: string) => String(form.get(field) ?? '').trim();
     const amount = read('price');
-    if (amount && !/^\d+(?:[.,]\d{1,2})?$/.test(amount)) {
-      setError('Enter a price with up to two decimal places.');
+    if (!isSubscriptionCurrency(currency)) {
+      setError('Choose a supported currency.');
+      return;
+    }
+    const scale = subscriptionPriceScale(currency);
+    const pricePattern = scale === 1 ? /^\d+$/ : /^\d+(?:[.,]\d{1,2})?$/;
+    if (amount && !pricePattern.test(amount)) {
+      setError(scale === 1 ? 'Enter a whole number for JPY.' : 'Enter a price with up to two decimal places.');
       return;
     }
     const [whole, cents = ''] = amount.split(/[.,]/);
@@ -37,7 +45,7 @@ export function SubscriptionEditor({ today, item, keep, onClose, onSaved }: Prop
     try {
       await Api.subscriptions.save({
         name: read('name'), kind, cycleMonths: Number(read('cycle')) as CycleMonths,
-        priceMinor: amount ? Number(whole) * 100 + Number(cents.padEnd(2, '0')) : null,
+        currency, priceMinor: amount ? Number(whole) * scale + Number(cents.padEnd(2, '0')) : null,
         startOn: start, firstChargeOn: charge || null, trialEndsOn: trial ? read('trialEnd') || null : null,
         cancelBy: cancel || null, manageUrl: read('url') || null, notes: read('notes'),
       }, item?.id);
@@ -66,10 +74,14 @@ export function SubscriptionEditor({ today, item, keep, onClose, onSaved }: Prop
           <Select label="Billing cycle" name="cycle" defaultValue={item?.cycleMonths ?? 1}>
             {Object.entries(cycles).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
           </Select>
-          <Input label={trial ? 'Price after trial (PLN)' : 'Price per cycle (PLN)'} name="price"
-            inputMode="decimal" maxLength={12} required={!trial} placeholder={trial ? 'Unknown' : undefined}
-            defaultValue={item?.priceMinor == null ? '' : (item.priceMinor / 100).toFixed(2)} />
-          <Input label="Start date" type="date" min="1000-01-01" max="9999-12-31" required value={start}
+          <div className="subscription-price-fields">
+            <Input label={trial ? 'Price after trial' : 'Price per cycle'} name="price"
+              inputMode={currency === 'JPY' ? 'numeric' : 'decimal'} maxLength={12} required={!trial}
+              placeholder={trial ? 'Unknown' : undefined}
+              defaultValue={item?.priceMinor == null ? '' : String(item.priceMinor / subscriptionPriceScale(item.currency))} />
+            <CurrencyPicker value={currency} onChange={setCurrency} />
+          </div>
+          <Input label="Start date" className="subscription-start-field" type="date" min="1000-01-01" max="9999-12-31" required value={start}
             onChange={(event) => {
               const next = event.target.value;
               if (!trial && charge === start) setCharge(next);

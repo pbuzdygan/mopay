@@ -4,7 +4,7 @@
 
 ## Workbook contents
 
-Open **Settings → Import & export** to download a template, export data or import an XLSX workbook. Export lets you select yearly ledgers and include **Savings** and **Subscriptions** independently. You can export or import the global sheets before creating a budget year. Current Mopay exports can be imported directly within the import limits.
+Open **Settings → Import & export** to download a template, export data or import an XLSX workbook. In the export dialog, select each year or worksheet you want to include. **Savings** and **Subscriptions** are optional. You can export or import them before creating a budget year. Current Mopay exports can be imported directly within the import limits.
 
 | Worksheet | Data |
 | --- | --- |
@@ -25,15 +25,15 @@ Both global sheets are optional and each can appear once. Remove unused sheets, 
 
 ### Savings
 
-Keep the title and header rows of the `Savings` sheet. Add a `Goal` row with a unique `Goal key` of up to 80 characters and a `Goal name` of up to 80 characters. An empty `Target (PLN)` represents a goal without a target. Add an `Item` row for each contribution or withdrawal using the same key, a required signed `Amount (PLN)` and an optional `Item name` of up to 80 characters.
+Keep the title and header rows of the `Savings` sheet. Add a `Goal` row with a unique `Goal key` of up to 80 characters and a `Goal name` of up to 80 characters. An empty `Target` represents a goal without a target. Add an `Item` row for each contribution or withdrawal using the same key, a required signed `Amount` and an optional `Item name` of up to 80 characters.
 
-| Row type | Goal key | Goal name | Target (PLN) | Item name | Amount (PLN) |
+| Row type | Goal key | Goal name | Target | Item name | Amount |
 | --- | --- | --- | --- | --- | --- |
 | Goal | travel | Holiday | 3000 | | |
 | Item | travel | | | Deposit | 250 |
 | Item | travel | | | Booking | -80 |
 
-The key only links rows within one worksheet. Different goals can have the same name.
+The key only links rows within one worksheet. Different goals can have the same name. Older Savings sheets with `Target (PLN)` and `Amount (PLN)` still import.
 
 ### Subscriptions
 
@@ -45,13 +45,16 @@ Use one row per subscription. Keep the following columns in the template's order
 | `Type` | Required. `paid` or `trial`. |
 | `Cycle (months)` | Required. `1`, `3` or `12`. |
 | `Start date` | Required. |
-| `Price (PLN)` | Required for paid subscriptions. Optional for trials. Use 0 to 1,000,000 with up to two decimal places. |
+| `Price` | Required for paid subscriptions. Optional for trials. Use 0 to 1,000,000 with up to two decimal places. JPY uses whole numbers. |
 | `First charge date` | Required for paid subscriptions. Optional for trials. |
 | `Cancel by` | Required for trials. Optional for paid subscriptions. |
 | `Trial end date` | Optional for trials. Leave blank for paid subscriptions. |
 | `Management URL` | Optional. HTTP or HTTPS without credentials, up to 1,000 characters. |
 | `Notes` | Optional. Up to 500 characters. |
 | `Cancelled on` | Optional. A date restores the subscription as archived. |
+| `Currency` | Optional. Use a [supported currency code](SUBSCRIPTIONS.md). Blank means PLN. |
+
+Older subscription sheets with `Price (PLN)` are imported in PLN.
 
 Charge dates, cancellation deadlines and trial end dates must be on or after the start date. For a trial, the cancellation deadline must be on or before its end and possible first charge. The first charge must be on or after the trial end when both dates are supplied. Imported paid schedules retain their saved deadlines. A subscription can be archived before its future start date. The limit is 500 subscriptions including archived records.
 

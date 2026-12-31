@@ -5,7 +5,7 @@ import { useAppStore } from '../../store';
 import { Button, Callout, Dialog, Icon, Select } from '../ui';
 import { SubscriptionEditor } from './SubscriptionEditor';
 import { SubscriptionCalendar } from './SubscriptionCalendar';
-import { compareSubscriptionDates, cycles, downloadCancellation, formatDay, isSubscriptionDue, priceText, subscriptionsQueryKey, type Subscription, type SubscriptionData } from './model';
+import { compareSubscriptionDates, cycles, downloadCancellation, formatDay, isSubscriptionDue, priceText, subscriptionsQueryKey, type Subscription, type SubscriptionCurrency, type SubscriptionData } from './model';
 
 const sortColumns = [
   { key: 'name', label: 'Subscription', ascending: 'A to Z', descending: 'Z to A', value: (item: Subscription) => item.name },
@@ -72,7 +72,7 @@ function SubscriptionDetails({ item, demo, onClose, onEdit, onChanged }: {
         <dl>
           <div><dt>Type</dt><dd>{item.kind === 'trial' ? 'Trial' : 'Paid subscription'}</dd></div>
           <div><dt>Billing cycle</dt><dd>{cycles[item.cycleMonths]}</dd></div>
-          <div><dt>{item.kind === 'trial' ? 'Price after trial' : 'Price per cycle'}</dt><dd>{priceText(item.priceMinor)}</dd></div>
+          <div><dt>{item.kind === 'trial' ? 'Price after trial' : 'Price per cycle'}</dt><dd>{priceText(item.priceMinor, item.currency)}</dd></div>
           <div><dt>Start date</dt><dd>{formatDay(item.startOn)}</dd></div>
           {item.trialEndsOn && <div><dt>Trial ends</dt><dd>{formatDay(item.trialEndsOn)}</dd></div>}
           {item.firstChargeOn && <div><dt>{item.kind === 'trial' ? 'First possible charge' : 'First charge'}</dt><dd>{formatDay(item.firstChargeOn)}</dd></div>}
@@ -149,7 +149,7 @@ function SubscriptionList({ items, archived, today, sort, onSortChange, onOpen }
               <span className="subscription-name"><strong>{item.name}</strong>{item.kind === 'trial' && <small>Trial</small>}</span>
               <span className="subscription-cycle">{cycles[item.cycleMonths]}</span>
               <span className="subscription-price">
-                {priceText(item.priceMinor)}
+                {priceText(item.priceMinor, item.currency)}
                 {item.kind === 'trial' && item.priceMinor !== null && <small>after trial</small>}
               </span>
               <span className={isSubscriptionDue(item, today) ? 'subscription-action subscription-warning' : 'subscription-action'}>
@@ -195,7 +195,14 @@ export default function SubscriptionsView() {
   const { today, subscriptions } = data;
   const active = subscriptions.filter((item) => !item.cancelledOn);
   const paid = active.filter((item) => item.kind === 'paid' && item.startOn <= today);
-  const estimates = paid.reduce((sum, item) => sum + (item.priceMinor ?? 0) / item.cycleMonths, 0);
+  const estimates = new Map<SubscriptionCurrency, number>();
+  const monthsPerYear = 12;
+  for (const { currency, priceMinor, cycleMonths } of paid) {
+    if (priceMinor === null) continue;
+    // Sum annualized integer amounts so rounding happens once per currency.
+    estimates.set(currency, (estimates.get(currency) ?? 0) + priceMinor * (monthsPerYear / cycleMonths));
+  }
+  const monthlyTotals = [...estimates].sort(([first], [second]) => first.localeCompare(second));
   const matched = subscriptions.filter((item) => item.name.toLowerCase().includes(search));
   const calendarItems = new Map(matched.map((item) => [item.id, item]));
   const sortColumn = sortColumns.find(column => column.key === sort?.key);
@@ -206,6 +213,7 @@ export default function SubscriptionsView() {
       if (first === null || second === null) {
         return Number(first === null) - Number(second === null) || a.name.localeCompare(b.name) || a.id - b.id;
       }
+      if (sort.key === 'price' && a.currency !== b.currency) return a.currency.localeCompare(b.currency);
       const comparison = typeof first === 'number' && typeof second === 'number'
         ? first - second : String(first).localeCompare(String(second));
       return comparison * (sort.direction === 'ascending' ? 1 : -1) || a.name.localeCompare(b.name) || a.id - b.id;
@@ -226,10 +234,17 @@ export default function SubscriptionsView() {
   return (
     <>
       <div className={animateEntrance ? 'subscriptions-view mode-enter' : 'subscriptions-view'}>
-        <dl className="subscription-summary">
+        <dl className={monthlyTotals.length > 1 ? 'subscription-summary has-multiple-currencies' : 'subscription-summary'}>
           <div><dt>Active paid</dt><dd>{paid.length}</dd></div>
           <div><dt>Trials</dt><dd>{active.filter((item) => item.kind === 'trial').length}</dd></div>
-          <div><dt>Monthly equivalent</dt><dd>{priceText(Math.round(estimates))}</dd></div>
+          <div className="subscription-monthly-total">
+            <dt>Monthly equivalent</dt>
+            <dd>
+              {monthlyTotals.length ? monthlyTotals.map(([currency, annualTotal]) => (
+                <span key={currency}>{priceText(Math.round(annualTotal / monthsPerYear), currency)}</span>
+              )) : '—'}
+            </dd>
+          </div>
         </dl>
         {query.isError && <Callout tone="danger" title="Could not refresh subscriptions."><Button icon="refresh" onClick={() => void query.refetch()}>Retry</Button></Callout>}
         {view === 'list' ? (

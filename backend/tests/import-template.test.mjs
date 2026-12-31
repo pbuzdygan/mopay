@@ -216,7 +216,7 @@ test('global-only XLSX imports Excel dates, decimal prices, and matching Savings
     ['Item', 'other-travel', null, null, 'Booking', '-12,50'],
   ]);
   globalWorksheet(workbook, 'subscriptions', [
-    ['Paid', 'paid', 1, new Date('2026-03-01T00:00:00Z'), '6,07', '2026-03-02'],
+    ['Paid', 'paid', 1, new Date('2026-03-01T00:00:00Z'), '6,07', '2026-03-02', null, null, null, null, null, 'eur'],
     ['Paid zero', 'paid', 12, '2026-03-01', 0, '2026-03-02'],
     ['Trial', 'trial', 3, '2026-03-01', null, null, '2026-03-02'],
   ]);
@@ -228,8 +228,38 @@ test('global-only XLSX imports Excel dates, decimal prices, and matching Savings
     { name: 'Travel', targetValue: null, items: [{ name: '', value: 0 }] },
     { name: 'Travel', targetValue: 0, items: [{ name: 'Booking', value: -12.5 }] },
   ]);
-  assert.deepEqual(parsed.globals.subscriptions.map(({ priceMinor, startOn }) => [priceMinor, startOn]),
-    [[607, '2026-03-01'], [0, '2026-03-01'], [null, '2026-03-01']]);
+  assert.deepEqual(parsed.globals.subscriptions.map(({ priceMinor, startOn, currency }) => [priceMinor, startOn, currency]),
+    [[607, '2026-03-01', 'EUR'], [0, '2026-03-01', 'PLN'], [null, '2026-03-01', 'PLN']]);
+});
+
+test('legacy Savings headers still import the goal target and item amount', () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = globalWorksheet(workbook, 'savings', [
+    ['Goal', 'travel', 'Travel', 500],
+    ['Item', 'travel', null, null, 'Deposit', 10],
+  ]);
+  sheet.getCell('D3').value = 'Target (PLN)';
+  sheet.getCell('F3').value = 'Amount (PLN)';
+  const parsed = parseImportTemplate(workbook);
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
+  assert.deepEqual(parsed.globals.savings, [
+    { name: 'Travel', targetValue: 500, items: [{ name: 'Deposit', value: 10 }] },
+  ]);
+});
+
+test('legacy subscription workbooks retain PLN and cannot include a currency value', () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = globalWorksheet(workbook, 'subscriptions', [
+    ['Old price', 'paid', 12, '2026-03-01', 12.5, '2026-03-02'],
+  ]);
+  sheet.getCell('E3').value = 'Price (PLN)';
+  sheet.getCell('L3').value = null;
+  const parsed = parseImportTemplate(workbook);
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
+  assert.equal(parsed.globals.subscriptions[0].currency, 'PLN');
+  assert.equal(parsed.globals.subscriptions[0].priceMinor, 1250);
+  sheet.getCell('L4').value = 'EUR';
+  assert.equal(parseImportTemplate(workbook).errors[0].cell, 'L4');
 });
 
 test('globals report invalid keys, required fields, prices, dates and URLs at their cells', () => {
@@ -246,12 +276,14 @@ test('globals report invalid keys, required fields, prices, dates and URLs at th
     ['Bad price', 'paid', 1, '2026-03-01', '10.990', '2026-03-02'],
     ['Bad date', 'paid', 1, '2026-02-29', 10, '2026-03-02'],
     ['Bad URL', 'paid', 1, '2026-03-01', 10, '2026-03-02', null, null, 'ftp://example.test/'],
+    ['Unknown currency', 'paid', 1, '2026-03-01', 10, '2026-03-02', null, null, null, null, null, 'XYZ'],
+    ['Fractional yen', 'paid', 1, '2026-03-01', 10.5, '2026-03-02', null, null, null, null, null, 'JPY'],
   ]);
   const parsed = parseImportTemplate(workbook);
   assert.equal(parsed.ok, false);
   assert.deepEqual(new Set(parsed.errors.map(({ sheet, cell }) => `${sheet}!${cell}`)), new Set([
     'Savings!B5', 'Savings!B6', 'Subscriptions!G4', 'Subscriptions!F5',
-    'Subscriptions!E6', 'Subscriptions!E7', 'Subscriptions!D8', 'Subscriptions!I9',
+    'Subscriptions!E6', 'Subscriptions!E7', 'Subscriptions!D8', 'Subscriptions!I9', 'Subscriptions!L10', 'Subscriptions!E11',
   ]));
 });
 

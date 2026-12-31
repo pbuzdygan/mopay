@@ -273,6 +273,11 @@ test('export deduplicates valid years and the XLSX template leaves sample amount
   const templateWorkbook = new ExcelJS.Workbook();
   await templateWorkbook.xlsx.load(Buffer.from(await template.arrayBuffer()));
   assert.deepEqual(templateWorkbook.worksheets.map(sheet => sheet.name), ['YYYY', 'Savings', 'Subscriptions']);
+  for (const file of [workbook, templateWorkbook]) {
+    const savings = file.getWorksheet('Savings');
+    assert.equal(savings.getCell('D3').value, 'Target');
+    assert.equal(savings.getCell('F3').value, 'Amount');
+  }
   const yearSheet = templateWorkbook.worksheets[0];
   const examples = yearSheet.getRows(1, yearSheet.rowCount)
     .filter(row => /^Example (Ungrouped )?(Income|Expense)$/.test(row.getCell(1).text));
@@ -593,6 +598,7 @@ test('subscriptions validate input, encrypt prices, project dates and survive wo
   assert.equal((await list('2040-13')).status, 400);
   for (const fields of [
     { name: ' ' }, { name: 'a\nb' }, { cycleMonths: '1' }, { priceMinor: -1 }, { priceMinor: 0.1 }, { priceMinor: '0' },
+    { currency: 'XYZ' }, { currency: null }, { currency: 'JPY', priceMinor: 1000001 },
     { manageUrl: 'javascript:example' }, { manageUrl: 'https://user@example.test' }, { cancelBy: null },
     { cancelBy: '2040-01-17' }, { startOn: '2039-02-29' }, { trialEndsOn: '2040-01-17' },
   ]) assert.equal((await post({ ...trial, ...fields })).status, 400);
@@ -600,7 +606,7 @@ test('subscriptions validate input, encrypt prices, project dates and survive wo
   assert.equal((await list('2040-01')).body.subscriptions.length, 0);
 
   const paidResult = await post(paid);
-  const trialResult = await post(trial);
+  const trialResult = await post({ ...trial, currency: 'EUR' });
   assert.equal(paidResult.status, 201);
   assert.equal(trialResult.status, 201);
   const paidId = paidResult.body.id;
@@ -608,7 +614,9 @@ test('subscriptions validate input, encrypt prices, project dates and survive wo
   assert.match(db.prepare('SELECT price_minor FROM subscriptions WHERE id=?').get(paidId).price_minor, /^enc:/);
   const january = (await list('2040-01')).body;
   assert.equal(january.subscriptions.find(item => item.id === paidId).priceMinor, 0);
+  assert.equal(january.subscriptions.find(item => item.id === paidId).currency, 'PLN');
   assert.equal(january.subscriptions.find(item => item.id === trialId).priceMinor, null);
+  assert.equal(january.subscriptions.find(item => item.id === trialId).currency, 'EUR');
   assert.deepEqual(january.events.filter(event => event.subscriptionId === trialId).map(({ date, kind }) => [date, kind]), [
     ['2040-01-14', 'cancel'], ['2040-01-15', 'trial-end'], ['2040-01-16', 'possible-charge'],
   ]);
@@ -619,7 +627,9 @@ test('subscriptions validate input, encrypt prices, project dates and survive wo
   assert.equal((await patch('1.5', paid)).status, 400);
   assert.equal((await patch(90000, paid)).status, 404);
   assert.equal((await patch(trialId, { ...trial, kind: 'paid', priceMinor: 1299, trialEndsOn: null, cancelBy: null })).status, 200);
-  assert.ok((await list('2040-02')).body.events.some(event =>
+  const february = (await list('2040-02')).body;
+  assert.equal(february.subscriptions.find(item => item.id === trialId).currency, 'EUR');
+  assert.ok(february.events.some(event =>
     event.subscriptionId === trialId && event.kind === 'charge' && event.date === '2040-02-16'));
 
   await create('/api/years', { year: 2045, basedOnYear: 2026 });
@@ -783,7 +793,7 @@ test('XLSX restores ledger, Savings and Subscriptions independently and rolls ba
   assert.equal((await json(`/api/subscriptions/${trial.body.id}/archive`, { method: 'POST' })).status, 200);
   const paid = await json('/api/subscriptions', { method: 'POST', body: {
     name: 'Workbook paid', kind: 'paid', cycleMonths: 12, startOn: '2000-01-01',
-    firstChargeOn: '2000-01-31', priceMinor: 871,
+    firstChargeOn: '2000-01-31', priceMinor: 871, currency: 'JPY',
   } });
   assert.equal(paid.status, 201);
   // Simulate a deadline which passed after it was saved.

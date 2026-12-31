@@ -2,7 +2,7 @@
 // validate endpoint can run the same parse as the import itself (dry run) and
 // report structural problems with sheet/cell locations before any write.
 
-import { MAX_SUBSCRIPTIONS, parseSubscription, validDate } from './subscriptionInput.js';
+import { MAX_SUBSCRIPTIONS, parseSubscription, subscriptionPriceScale, validDate } from './subscriptionInput.js';
 import { GLOBAL_SHEETS, globalSheetTitle, ledgerExportTitle, NOTE_ONLY_TAG_FILL } from './workbookFormat.js';
 
 export const TEMPLATE_MARKER = 'Mopay Import Template';
@@ -274,12 +274,15 @@ function parseGlobalSheet(sheet, definition, report, parseRows) {
     report.error('keep the worksheet title', sheet.name, 'A1');
     return [];
   }
-  if (definition.headers.some((header, index) => {
+  const legacy = definition.legacyHeaders?.every((header, index) => textAt(sheet, 3, index + 1) === header) &&
+    (definition.legacyHeaders.length === definition.headers.length || !textAt(sheet, 3, definition.headers.length));
+  const headers = legacy ? definition.legacyHeaders : definition.headers;
+  if (headers.some((header, index) => {
     if (textAt(sheet, 3, index + 1) === header) return false;
     report.error(`expected column "${header}"`, sheet.name, cellAddress(3, index + 1));
     return true;
   })) return [];
-  return parseRows(sheet, report);
+  return parseRows(sheet, report, legacy);
 }
 
 function parseGlobalSavings(sheet, report) {
@@ -330,10 +333,10 @@ function parseGlobalSavings(sheet, report) {
 
 const subscriptionColumns = {
   name: 1, kind: 2, cycleMonths: 3, startOn: 4, priceMinor: 5, firstChargeOn: 6,
-  cancelBy: 7, trialEndsOn: 8, manageUrl: 9, notes: 10, cancelledOn: 11,
+  cancelBy: 7, trialEndsOn: 8, manageUrl: 9, notes: 10, cancelledOn: 11, currency: 12,
 };
 
-function parseGlobalSubscriptions(sheet, report) {
+function parseGlobalSubscriptions(sheet, report, legacy) {
   const subscriptions = [];
   for (let row = 4; row <= sheet.rowCount; row += 1) {
     if (!rowHasValues(sheet, row, GLOBAL_SHEETS.subscriptions.headers.length)) continue;
@@ -347,18 +350,26 @@ function parseGlobalSubscriptions(sheet, report) {
         : raw == null || typeof raw === 'string' ? text(field) : '#invalid';
       return value || null;
     };
+    const rawCurrency = sheet.getCell(row, subscriptionColumns.currency).value;
+    if (legacy && rawCurrency != null && rawCurrency !== '') {
+      fail('currency', 'Use the current template to enter a currency.');
+      continue;
+    }
+    const currency = rawCurrency == null ? 'PLN'
+      : typeof rawCurrency === 'string' ? rawCurrency.trim().toUpperCase() || 'PLN' : null;
+    const scale = subscriptionPriceScale(currency);
     const price = text('priceMinor').replace(/[\s ]/g, '').replace(',', '.');
-    const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(price);
+    const match = (scale === 1 ? /^(\d+)$/ : /^(\d+)(?:\.(\d{1,2}))?$/).exec(price);
     const rawPrice = sheet.getCell(row, subscriptionColumns.priceMinor).value;
     const hasPrice = rawPrice != null && (typeof rawPrice !== 'string' || rawPrice.trim() !== '');
     const priceMinor = !hasPrice ? null : match
-      ? 100 * Number(match[1]) + Number((match[2] ?? '').padEnd(2, '0'))
+      ? scale * Number(match[1]) + Number((match[2] ?? '').padEnd(2, '0'))
       : NaN;
     const cancelledOn = date('cancelledOn');
     if (cancelledOn && !validDate(cancelledOn)) fail('cancelledOn', 'enter a calendar date as YYYY-MM-DD');
     const parsed = parseSubscription({
       name: text('name'), kind: text('kind').toLowerCase(), cycleMonths: Number(text('cycleMonths')),
-      priceMinor, startOn: date('startOn'), firstChargeOn: date('firstChargeOn'),
+      priceMinor, currency, startOn: date('startOn'), firstChargeOn: date('firstChargeOn'),
       cancelBy: date('cancelBy'), trialEndsOn: date('trialEndsOn'),
       manageUrl: text('manageUrl') || null, notes: text('notes'),
     }, null, null, { restore: true });
