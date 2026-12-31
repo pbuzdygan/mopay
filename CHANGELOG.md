@@ -10,6 +10,11 @@
 ### Improvements
 
 - XLSX exports preserve subscription currencies and restore them on import. The **Savings** sheet uses `Target` and `Amount` in both exports and the template. Older Savings and Subscriptions workbooks remain importable. [Import and export guide](docs/IMPORT_EXPORT.md)
+- **Export data** starts with an empty selection. Savings and Subscriptions use icon buttons styled like the year buttons. A divider separates them from the years, and each worksheet can be exported on its own.
+
+### Bug Fixes
+
+- Fixed flashes during page reload. Locked sessions go straight to the PIN screen without briefly showing the app navigation. Valid sessions reopen the app without showing the PIN screen. The loading message appears only when startup takes longer.
 
 ### Upgrade Notes
 

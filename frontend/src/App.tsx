@@ -45,22 +45,45 @@ export default function App() {
   const qc = useQueryClient();
   const [runtimeError, setRuntimeError] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const [slowStart, setSlowStart] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setRuntimeError(false);
+    setSlowStart(false);
+    const loadingTimer = window.setTimeout(() => setSlowStart(true), 350);
     qc.clear();
-    Api.meta().then(meta => {
+    Api.meta().then(async meta => {
       if (cancelled) return;
       if (typeof meta.demo !== 'boolean' || (meta.demo && meta.demoPin !== '1234')) {
         throw new Error('Invalid application mode metadata');
       }
       const store = useAppStore.getState();
+      // Resolve the cached session before choosing between the PIN and the app.
+      if (sessionStorage.getItem('pin-ok') === '1' && sessionStorage.getItem('pin-token')) {
+        try {
+          const years = await Api.years.list();
+          if (cancelled) return;
+          if (!Array.isArray(years?.years)) throw new Error('Invalid working years');
+          qc.setQueryData(['years'], years);
+          store.setPinSession(true);
+          store.setFinancialReady();
+        } catch {
+          if (cancelled) return;
+          sessionStorage.removeItem('pin-ok');
+          sessionStorage.removeItem('pin-token');
+          store.setPinSession(false);
+        }
+      }
       store.setAppVersion(meta.version ?? null);
       store.setReleaseChannel(meta.channel ?? 'main');
       store.setRuntimeMode(meta.demo, meta.demo ? meta.demoPin : null);
-    }).catch(() => { if (!cancelled) setRuntimeError(true); });
-    return () => { cancelled = true; };
+    }).catch(() => { if (!cancelled) setRuntimeError(true); })
+      .finally(() => window.clearTimeout(loadingTimer));
+    return () => {
+      cancelled = true;
+      window.clearTimeout(loadingTimer);
+    };
   }, [attempt, qc]);
   const setMigrationNotice = useAppStore((s) => s.setMigrationNotice);
   const setKeyMismatch = useAppStore((s) => s.setKeyMismatch);
@@ -96,6 +119,7 @@ export default function App() {
   }, [viewMode]);
 
   useEffect(() => {
+    if (demo === null) return;
     (async () => {
       try {
         const status = await Api.encryption.status();
@@ -113,7 +137,7 @@ export default function App() {
     })();
   }, [demo, setMigrationNotice, setKeyMismatch]);
 
-  if (demo === null) return <main className="ui-status-page">
+  if (demo === null) return !runtimeError && !slowStart ? null : <main className="ui-status-page">
     <div className="ui-status-card" role="status">
       {runtimeError ? <>
         <Callout tone="danger" title="Could not load application mode.">
@@ -131,47 +155,49 @@ export default function App() {
   // Desktop (>=960px): sidebar + page header. Below that the mobile layout
   // (plan Phase 8): top bar and bottom tab bar. Only one layout is rendered.
   return (
-    <div className="app-shell">
+    <>
       <ReleaseStatusProvider />
       <PinGuard />
-      {!narrow && <Sidebar />}
-
-      <div className="app-shell-main">
-        {narrow && (
-          <header className="app-mobile-header">
-            {demoBanner}
-            <MobileTopBar />
-          </header>
-        )}
-
-        <main className="app-main">
-          <div className="app-container">
-            {!narrow && (
-              <div className="app-desktop-header">
+      {pinSession && (
+        <div className="app-shell">
+          {!narrow && <Sidebar />}
+          <div className="app-shell-main">
+            {narrow && (
+              <header className="app-mobile-header">
                 {demoBanner}
-                <PageHeader />
-              </div>
+                <MobileTopBar />
+              </header>
             )}
-            {pinSession && financialReady && (settingsOpen
-              ? <SettingsView />
-              : tab === 'reports'
-              ? <OverviewView />
-              : tab === 'savings'
-              ? <SavingsView />
-              : tab === 'subscriptions'
-              ? <Suspense fallback={<p className="subscriptions-loading" role="status">Loading subscriptions…</p>}><SubscriptionsView /></Suspense>
-              : <TableView />)}
+            <main className="app-main">
+              <div className="app-container">
+                {!narrow && (
+                  <div className="app-desktop-header">
+                    {demoBanner}
+                    <PageHeader />
+                  </div>
+                )}
+                {financialReady && (settingsOpen
+                  ? <SettingsView />
+                  : tab === 'reports'
+                  ? <OverviewView />
+                  : tab === 'savings'
+                  ? <SavingsView />
+                  : tab === 'subscriptions'
+                  ? <Suspense fallback={<p className="subscriptions-loading" role="status">Loading subscriptions…</p>}><SubscriptionsView /></Suspense>
+                  : <TableView />)}
+              </div>
+            </main>
+            {narrow && <MobileTabBar />}
           </div>
-        </main>
-        {narrow && <MobileTabBar />}
-      </div>
-
-      {!demo && <><InitiateYearModal /><AddEntryModal /><AddGroupModal /></>}
-      <ExportModal />
-      {!demo && <ImportModal />}
-      {!demo && <><SavingsGoalModal /><EncryptionMigrationModal /></>}
+          {!demo && <><InitiateYearModal /><AddEntryModal /><AddGroupModal /></>}
+          <ExportModal />
+          {!demo && <ImportModal />}
+          {!demo && <SavingsGoalModal />}
+        </div>
+      )}
+      {!demo && <EncryptionMigrationModal />}
       <EncryptionKeyMismatchModal />
       <AddToHomeScreen />
-    </div>
+    </>
   );
 }

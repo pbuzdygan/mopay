@@ -19,23 +19,6 @@ export function PinGuard() {
   const overlayRef = useRef<HTMLDivElement>(null);
   const errorTimerRef = useRef<number | null>(null);
 
-  // restore session
-  useEffect(() => {
-    const cached = sessionStorage.getItem("pin-ok") === "1" && Boolean(sessionStorage.getItem("pin-token"));
-    let cancelled = false;
-    if (cached) {
-      Api.years.list().then(() => { if (!cancelled) setPinOk(true); }).catch(() => {
-        if (!cancelled) {
-          sessionStorage.removeItem('pin-ok');
-          sessionStorage.removeItem('pin-token');
-          queryClient.clear();
-          setPinOk(false);
-        }
-      });
-    }
-    return () => { cancelled = true; };
-  }, [queryClient, setPinOk]);
-
   useEffect(() => {
     if (!pinOk) {
       const raf = requestAnimationFrame(() => {
@@ -146,7 +129,7 @@ export function PinGuard() {
           className="pin-guard-overlay"
           // Native opacity completion can restore full visibility before unmount.
           style={{ opacity: 'var(--pin-opacity)' }}
-          initial={{ '--pin-opacity': 0 }}
+          initial={false}
           animate={{ '--pin-opacity': 1 }}
           exit={{ '--pin-opacity': 0 }}
           transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
@@ -154,7 +137,7 @@ export function PinGuard() {
           <motion.div
             className="pin-guard-motion"
             style={{ opacity: 'var(--pin-card-opacity)' }}
-            initial={{ scale: 0.94, '--pin-card-opacity': 0, y: 10 }}
+            initial={false}
             animate={{ scale: 1, '--pin-card-opacity': 1, y: 0 }}
             exit={{ scale: 0.92, '--pin-card-opacity': 0, y: 8 }}
             transition={{ duration: 0.18, ease: [0.2, 0.8, 0.2, 1] }}
