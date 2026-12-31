@@ -43,10 +43,9 @@ export function InitiateYearModal() {
     <ModalBase
       open={open}
       title="Initiate MOPAY"
-      subtitle="Create the first year to start tracking incomes, expenses and savings."
+      subtitle="Create the first year to start tracking incomes and expenses."
       icon={<Icon name="calendar-month" />}
-      onClose={() => {}}
-      disableClose
+      onClose={() => useAppStore.getState().setTab('reports')}
       size="sm"
     >
       <form
@@ -68,9 +67,7 @@ export function InitiateYearModal() {
           onChange={(e) => setYearInput(e.target.value.replace(/[^0-9]/g, ''))}
         />
         <div className="ui-dialog-actions">
-          <Button variant="ghost" onClick={() => setYearInput('')} disabled={!year.length}>
-            Clear
-          </Button>
+          <Button variant="ghost" onClick={() => useAppStore.getState().setTab('reports')}>Later</Button>
           <Button type="submit" variant="primary" disabled={year.length !== 4}>
             Start
           </Button>

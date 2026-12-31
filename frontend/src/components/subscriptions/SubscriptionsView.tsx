@@ -1,11 +1,25 @@
 import { useState } from 'react';
 import { keepPreviousData, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Api } from '../../api';
+import { Api, ApiError } from '../../api';
 import { useAppStore } from '../../store';
-import { Button, Callout, Dialog, Icon } from '../ui';
+import { Button, Callout, Dialog, Icon, Select } from '../ui';
 import { SubscriptionEditor } from './SubscriptionEditor';
 import { SubscriptionCalendar } from './SubscriptionCalendar';
-import { compareSubscriptionDates, cycles, downloadCancellation, formatDay, isSubscriptionDue, priceText, subscriptionsQueryKey, type Subscription } from './model';
+import { compareSubscriptionDates, cycles, downloadCancellation, formatDay, isSubscriptionDue, priceText, subscriptionsQueryKey, type Subscription, type SubscriptionData } from './model';
+
+const sortColumns = [
+  { key: 'name', label: 'Subscription', ascending: 'A to Z', descending: 'Z to A', value: (item: Subscription) => item.name },
+  { key: 'cycle', label: 'Cycle', ascending: 'shortest first', descending: 'longest first', value: (item: Subscription) => item.cycleMonths },
+  { key: 'price', label: 'Price per cycle', ascending: 'lowest first', descending: 'highest first', value: (item: Subscription) => item.priceMinor },
+  { key: 'action', label: 'Next action', ascending: 'earliest first', descending: 'latest first', value: (item: Subscription) => item.nextAction.date },
+] as const;
+type SortKey = typeof sortColumns[number]['key'];
+type SubscriptionSort = { key: SortKey; direction: 'ascending' | 'descending' };
+type SubscriptionAction = 'archive' | 'delete';
+const sortDirections = ['ascending', 'descending'] as const;
+const sortOptions = sortColumns.flatMap(column => sortDirections.map(direction => ({
+  key: column.key, direction, value: `${column.key}-${direction}`, label: `${column.label}, ${column[direction]}`,
+})));
 
 function actionText(item: Subscription) {
   const { kind, date } = item.nextAction;
@@ -17,29 +31,38 @@ function actionText(item: Subscription) {
   return `${label} · ${formatDay(date)}`;
 }
 
-function SubscriptionDetails({ item, demo, onClose, onEdit, onArchive }: {
+function SubscriptionDetails({ item, demo, onClose, onEdit, onChanged }: {
   item: Subscription;
   demo: boolean;
   onClose: () => void;
   onEdit: (keep: boolean) => void;
-  onArchive: () => Promise<void>;
+  onChanged: (action: SubscriptionAction) => Promise<void>;
 }) {
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<SubscriptionAction | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const active = !item.cancelledOn;
 
-  async function archive() {
-    if (saving) return;
+  function chooseAction(action: typeof confirm) {
+    setError('');
+    setConfirm(action);
+  }
+
+  async function applyAction() {
+    if (!confirm || saving) return;
     setSaving(true);
     setError('');
     try {
-      await Api.subscriptions.archive(item.id);
-      await onArchive();
-    } catch {
-      setError('Could not archive this subscription. Try again.');
-      setSaving(false);
+      if (confirm === 'delete') await Api.subscriptions.remove(item.id);
+      else await Api.subscriptions.archive(item.id);
+    } catch (err) {
+      if (!(confirm === 'delete' && err instanceof ApiError && err.status === 404)) {
+        setError(`Could not ${confirm} this subscription. Try again.`);
+        setSaving(false);
+        return;
+      }
     }
+    await onChanged(confirm);
   }
 
   return (
@@ -64,19 +87,32 @@ function SubscriptionDetails({ item, demo, onClose, onEdit, onArchive }: {
           </div>
         )}
         {error && <Callout tone="danger" role="alert">{error}</Callout>}
-        {active && !demo && (confirm ? (
+        {!demo && (confirm ? (
           <>
-            <Callout>Confirm that you cancelled with the provider. Mopay will archive this subscription and clear future scheduled events.</Callout>
+            {confirm === 'delete' ? (
+              <Callout tone="warning" title="Delete this subscription?">
+                Remove it and its scheduled events from Mopay. Manage cancellation with the provider separately.
+              </Callout>
+            ) : (
+              <Callout>Confirm that you cancelled with the provider. Mopay will archive this subscription and clear future scheduled events.</Callout>
+            )}
             <div className="subscription-dialog-actions">
-              <Button onClick={() => setConfirm(false)} disabled={saving}>Back</Button>
-              <Button variant="danger" loading={saving} onClick={() => void archive()}>Archive subscription</Button>
+              <Button onClick={() => chooseAction(null)} disabled={saving}>Back</Button>
+              <Button variant="danger" loading={saving} onClick={() => void applyAction()}>
+                {confirm === 'delete' ? 'Delete permanently' : 'Archive subscription'}
+              </Button>
             </div>
           </>
         ) : (
           <div className="subscription-dialog-actions">
-            <Button variant="ghost" onClick={() => setConfirm(true)}>Mark cancelled</Button>
-            <Button icon="edit" onClick={() => onEdit(false)}>Edit</Button>
-            {item.kind === 'trial' && <Button variant="primary" icon="check" onClick={() => onEdit(true)}>Keep subscription</Button>}
+            <Button className="subscription-delete-action" variant="ghost" icon="trash" onClick={() => chooseAction('delete')}>
+              Delete
+            </Button>
+            {active && <>
+              <Button variant="ghost" icon="calendar-cancel" onClick={() => chooseAction('archive')}>Mark cancelled</Button>
+              <Button icon="edit" onClick={() => onEdit(false)}>Edit</Button>
+              {item.kind === 'trial' && <Button variant="primary" icon="check" onClick={() => onEdit(true)}>Keep subscription</Button>}
+            </>}
           </div>
         ))}
       </div>
@@ -84,13 +120,27 @@ function SubscriptionDetails({ item, demo, onClose, onEdit, onArchive }: {
   );
 }
 
-function SubscriptionList({ items, archived, today, onOpen }: {
-  items: Subscription[]; archived: boolean; today: string; onOpen: (id: number) => void;
+function SubscriptionList({ items, archived, today, sort, onSortChange, onOpen }: {
+  items: Subscription[]; archived: boolean; today: string; sort: SubscriptionSort | null;
+  onSortChange: (sort: SubscriptionSort | null) => void; onOpen: (id: number) => void;
 }) {
   return (
     <section className="subscriptions-panel" aria-label={archived ? 'Archived subscriptions' : 'Active subscriptions'}>
-      <div className="subscription-list-head" aria-hidden="true">
-        <span>Subscription</span><span>Cycle</span><span>Price per cycle</span><span>Next action</span>
+      <div className="subscription-list-head" role="group" aria-label="Sort subscriptions">
+        {sortColumns.map(({ key, label }) => {
+          const direction = sort?.key === key ? sort.direction : null;
+          return (
+            <button type="button" className="subscription-sort-column" aria-pressed={direction !== null} key={key}
+              onClick={() => onSortChange(direction === 'descending' ? null : {
+                key, direction: direction === 'ascending' ? 'descending' : 'ascending',
+              })}>
+              {label}
+              {direction && <span className="sr-only">, {direction}</span>}
+              <Icon name={direction ? 'chevron-down' : 'arrows-sort'} size="sm"
+                className={direction === 'ascending' ? 'subscription-sort-ascending' : undefined} />
+            </button>
+          );
+        })}
       </div>
       <ul className="subscription-list">
         {items.map((item) => (
@@ -125,6 +175,7 @@ export default function SubscriptionsView() {
   const [month, setMonth] = useState<string | null>(null);
   const [selectedDay, setSelectedDay] = useState<string | null>(null);
   const [archived, setArchived] = useState(false);
+  const [sort, setSort] = useState<SubscriptionSort | null>(null);
   const detailsId = useAppStore((s) => s.subscriptionDetailsId);
   const setDetailsId = useAppStore((s) => s.setSubscriptionDetailsId);
   const [animateEntrance] = useState(() => detailsId === null);
@@ -147,7 +198,18 @@ export default function SubscriptionsView() {
   const estimates = paid.reduce((sum, item) => sum + (item.priceMinor ?? 0) / item.cycleMonths, 0);
   const matched = subscriptions.filter((item) => item.name.toLowerCase().includes(search));
   const calendarItems = new Map(matched.map((item) => [item.id, item]));
+  const sortColumn = sortColumns.find(column => column.key === sort?.key);
   const visible = matched.filter((item) => Boolean(item.cancelledOn) === archived).sort((a, b) => {
+    if (sort && sortColumn) {
+      const first = sortColumn.value(a);
+      const second = sortColumn.value(b);
+      if (first === null || second === null) {
+        return Number(first === null) - Number(second === null) || a.name.localeCompare(b.name) || a.id - b.id;
+      }
+      const comparison = typeof first === 'number' && typeof second === 'number'
+        ? first - second : String(first).localeCompare(String(second));
+      return comparison * (sort.direction === 'ascending' ? 1 : -1) || a.name.localeCompare(b.name) || a.id - b.id;
+    }
     const urgent = Number(isSubscriptionDue(b, today)) - Number(isSubscriptionDue(a, today));
     const dateOrder = compareSubscriptionDates(a, b);
     return urgent || (archived ? -dateOrder : dateOrder) || a.name.localeCompare(b.name);
@@ -172,10 +234,22 @@ export default function SubscriptionsView() {
         {query.isError && <Callout tone="danger" title="Could not refresh subscriptions."><Button icon="refresh" onClick={() => void query.refetch()}>Retry</Button></Callout>}
         {view === 'list' ? (
           <>
-            {(archived || subscriptions.length > active.length) && <div className="subscription-list-actions">
-              <Button size="sm" aria-pressed={archived} onClick={() => setArchived(!archived)}>{archived ? 'Show active' : 'Show archived'}</Button>
-            </div>}
-            {visible.length ? <SubscriptionList items={visible} archived={archived} today={today} onOpen={setDetailsId} /> : (
+            <div className="subscription-list-actions">
+              {visible.length > 0 && <Select label="Sort by" className="subscription-sort-mobile"
+                value={sort ? `${sort.key}-${sort.direction}` : ''}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setSort(sortOptions.find(option => option.value === value) ?? null);
+                }}>
+                <option value="">Priority</option>
+                {sortOptions.map(option => <option value={option.value} key={option.value}>{option.label}</option>)}
+              </Select>}
+              {(archived || subscriptions.length > active.length) && (
+                <Button size="sm" aria-pressed={archived} onClick={() => setArchived(!archived)}>{archived ? 'Show active' : 'Show archived'}</Button>
+              )}
+            </div>
+            {visible.length ? <SubscriptionList items={visible} archived={archived} today={today}
+              sort={sort} onSortChange={setSort} onOpen={setDetailsId} /> : (
               <div className="subscriptions-panel subscription-empty">
                 <Icon name="calendar-repeat" />
                 <h2>{search ? 'No matching subscriptions' : archived ? 'No archived subscriptions' : 'No active subscriptions'}</h2>
@@ -192,7 +266,21 @@ export default function SubscriptionsView() {
       {/* The entrance transform would make fixed dialog backdrops relative to the list. */}
       {details && <SubscriptionDetails key={details.id} item={details} demo={Boolean(demo)} onClose={() => setDetailsId(null)}
         onEdit={(keep) => { setDetailsId(null); setEdit({ item: details, keep }); }}
-        onArchive={async () => { await refresh(); setDetailsId(null); }}
+        onChanged={async (action) => {
+          if (action === 'delete') {
+            await qc.cancelQueries({ queryKey: subscriptionsQueryKey });
+            qc.setQueriesData<SubscriptionData>({ queryKey: subscriptionsQueryKey }, (cached) => cached && ({
+              ...cached,
+              subscriptions: cached.subscriptions.filter(item => item.id !== details.id),
+              events: cached.events.filter(event => event.subscriptionId !== details.id),
+            }));
+            setDetailsId(null);
+            void refresh();
+            return;
+          }
+          await refresh();
+          setDetailsId(null);
+        }}
       />}
       {!demo && (addOpen || edit) && <SubscriptionEditor today={today} item={edit?.item} keep={Boolean(edit?.keep)}
         onClose={closeEditor} onSaved={() => { closeEditor(); void refresh(); }}

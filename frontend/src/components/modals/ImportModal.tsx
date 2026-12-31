@@ -2,8 +2,16 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { ModalBase } from './ModalBase';
 import { useAppStore } from '../../store';
-import { Api, ApiError } from '../../api';
-import { Button, Callout, Icon } from '../ui';
+import { Api, ApiError, savingsQueryKey, type CollectionImportMode, type WorkbookCollection } from '../../api';
+import { Button, Callout, Icon, Select } from '../ui';
+import { subscriptionsQueryKey } from '../subscriptions/model';
+
+const collectionLabels = { savings: 'Savings', subscriptions: 'Subscriptions' } as const;
+const collectionKeys: WorkbookCollection[] = ['savings', 'subscriptions'];
+type CollectionPreview = { count: number; existing: number; items?: number; limit?: number };
+type ImportCollections = Partial<Record<WorkbookCollection, CollectionPreview>>;
+type CollectionModes = Record<WorkbookCollection, CollectionImportMode>;
+const skipCollections: CollectionModes = { savings: 'skip', subscriptions: 'skip' };
 
 type ImportApiBody = {
   error?: string;
@@ -19,11 +27,10 @@ type ImportIssue = { sheet?: string; cell?: string; message: string };
 type ImportYear = {
   year: number;
   exists: boolean;
-  overwrite: boolean;
+  mode: CollectionImportMode;
   incomes?: number;
   expenses?: number;
   groups?: number;
-  goals?: number;
 };
 
 type ImportMessage = { type: 'ok' | 'err'; text: string; issues?: ImportIssue[]; hiddenIssues?: number };
@@ -80,8 +87,8 @@ function parseImportError(error: unknown): ParsedImportError {
       years,
       message:
         years.length > 0
-          ? `Year(s) already exist: ${years.join(', ')}. Mark overwrite or remove them from the file.`
-          : 'One or more selected years already exist. Mark overwrite to continue.',
+          ? `Years already in Mopay: ${years.join(', ')}. Choose Skip or Replace.`
+          : 'One or more selected years already exist. Choose Skip or Replace.',
     };
   }
   if (code === 'IMPORT_IN_PROGRESS') {
@@ -115,6 +122,45 @@ function parseImportError(error: unknown): ParsedImportError {
   return { kind: 'other', message: message || 'Import failed. Please check the template and try again.' };
 }
 
+function ImportChoice({ name, details, hint, error, mode, canAdd, canReplace, disabled, onChange }: {
+  name: string;
+  details: string;
+  hint: string;
+  error?: string;
+  mode: CollectionImportMode;
+  canAdd: boolean;
+  canReplace: boolean;
+  disabled: boolean;
+  onChange: (mode: CollectionImportMode) => void;
+}) {
+  const label = `Action for ${name}`;
+  return (
+    <li className="dialog-import-row">
+      <div className="dialog-import-details">
+        <strong>{name}</strong>
+        <p>{details}</p>
+      </div>
+      <Select
+        className="dialog-import-choice"
+        label={label}
+        aria-label={label}
+        value={mode}
+        disabled={disabled}
+        hint={<span aria-live="polite">{hint}</span>}
+        error={error}
+        onChange={(event) => {
+          const value = event.target.value;
+          if (value === 'skip' || value === 'append' || value === 'replace') onChange(value);
+        }}
+      >
+        <option value="skip">Skip</option>
+        {canAdd && <option value="append">Add</option>}
+        {canReplace && <option value="replace">Replace</option>}
+      </Select>
+    </li>
+  );
+}
+
 export function ImportModal() {
   const { modals, closeModal } = useAppStore();
   const open = modals.import;
@@ -126,7 +172,9 @@ export function ImportModal() {
   const [isImporting, setIsImporting] = useState(false);
   const [payload, setPayload] = useState<null | { name: string; data: string }>(null);
   const [years, setYears] = useState<ImportYear[]>([]);
-  const [confirmOverwrite, setConfirmOverwrite] = useState(false);
+  const [confirmReplacement, setConfirmReplacement] = useState(false);
+  const [collections, setCollections] = useState<ImportCollections>({});
+  const [collectionModes, setCollectionModes] = useState<CollectionModes>(skipCollections);
   // Success messages fade after 5 s; errors stay until the next action or until
   // the dialog closes, so a failure is not missed while the user looks away.
   useEffect(() => {
@@ -142,20 +190,26 @@ export function ImportModal() {
       setIsImporting(false);
       setPayload(null);
       setYears([]);
+      setCollections({});
+      setCollectionModes(skipCollections);
       setWarnings([]);
-      setConfirmOverwrite(false);
+      setConfirmReplacement(false);
     }
   }, [open]);
 
   async function downloadTemplate() {
-    await Api.downloadImportTemplate();
+    try {
+      await Api.downloadImportTemplate();
+    } catch {
+      setMessage({ type: 'err', text: 'Could not download the template. Try again.' });
+    }
   }
 
   function openGuide() {
     window.open('https://github.com/pbuzdygan/mopay/wiki', '_blank', 'noopener,noreferrer');
   }
 
-  async function handleImportClick() {
+  function handleImportClick() {
     setMessage(null);
     inputRef.current?.click();
   }
@@ -179,9 +233,11 @@ export function ImportModal() {
     if (!file) return;
     setMessage(null);
     setYears([]);
+    setCollections({});
+    setCollectionModes(skipCollections);
     setWarnings([]);
     setPayload(null);
-    setConfirmOverwrite(false);
+    setConfirmReplacement(false);
 
     // Any file name is fine (e.g. "mopay_import_template (1).xlsx"); the server checks the content.
     if (!isXlsxName(file.name)) {
@@ -196,17 +252,22 @@ export function ImportModal() {
       setIsValidating(true);
       const data = await toBase64(file);
       const result = await Api.validateImportTemplate({ name: file.name, data });
-      const nextYears = (result?.years ?? []).map((item: Omit<ImportYear, 'overwrite'>) => ({
+      const nextYears = (result?.years ?? []).map((item: Omit<ImportYear, 'mode'>) => ({
         ...item,
-        overwrite: false,
+        mode: item.exists ? 'skip' : 'append',
       }));
+      const nextCollections: ImportCollections = result?.collections ?? {};
       setYears(nextYears);
+      setCollections(nextCollections);
+      setCollectionModes({
+        savings: nextCollections.savings?.count && !nextCollections.savings.existing ? 'append' : 'skip',
+        subscriptions: nextCollections.subscriptions?.count && !nextCollections.subscriptions.existing ? 'append' : 'skip',
+      });
       setWarnings(parseIssues(result?.warnings));
       setPayload({ name: file.name, data });
-      setMessage({
-        type: 'ok',
-        text: 'Template verified. Review the years above.',
-      });
+      if (!nextYears.length && !collectionKeys.some(key => nextCollections[key]?.count)) {
+        setMessage({ type: 'err', text: 'The workbook has no data to import.' });
+      }
     } catch (error) {
       const parsed = parseImportError(error);
       if (parsed.kind === 'invalid_template') {
@@ -222,46 +283,84 @@ export function ImportModal() {
     }
   }
 
-  const overwriteYears = years.filter((item) => item.exists && item.overwrite).map((item) => item.year);
-  const importYears = years.filter((item) => !item.exists || item.overwrite).map((item) => item.year);
-  const hasNewYears = years.some((item) => !item.exists);
-  const summaryActive = years.length > 0;
+  const overwriteYears = years.filter(item => item.mode === 'replace').map(item => item.year);
+  const importYears = years.filter(item => item.mode !== 'skip').map(item => item.year);
+  const visibleCollections = collectionKeys.filter(key => collections[key]?.count);
+  const selectedCollections = visibleCollections.filter(key => collectionModes[key] !== 'skip');
+  const replacements = [
+    ...(overwriteYears.length ? [`Replace ledger data for ${overwriteYears.join(', ')}.`] : []),
+    ...selectedCollections.flatMap(key => {
+      const preview = collections[key];
+      if (!preview || collectionModes[key] !== 'replace') return [];
+      const unit = key === 'savings' ? 'savings goal' : 'subscription';
+      return [`Replace ${plural(preview.existing, `existing ${unit}`)} with ${preview.count} from the file.`];
+    }),
+  ];
+  const subscriptions = collections.subscriptions;
+  const subscriptionAllocationError = collectionModes.subscriptions === 'append' &&
+    subscriptions?.limit != null && subscriptions.existing + subscriptions.count > subscriptions.limit
+    ? `Adding these records exceeds the limit of ${subscriptions.limit}, including archived subscriptions.`
+    : undefined;
   const canImport =
-    Boolean(payload && years.length) &&
-    (hasNewYears || overwriteYears.length > 0) &&
-    (!overwriteYears.length || confirmOverwrite) &&
+    Boolean(payload && (importYears.length || selectedCollections.length)) &&
+    (!replacements.length || confirmReplacement) &&
+    !subscriptionAllocationError &&
     !isImporting;
 
-  useEffect(() => {
-    if (!overwriteYears.length && confirmOverwrite) {
-      setConfirmOverwrite(false);
-    }
-  }, [overwriteYears, confirmOverwrite]);
+  function changeSelection() {
+    setMessage(null);
+    setConfirmReplacement(false);
+  }
 
   async function handleConfirmImport() {
-    if (!payload || !years.length) return;
+    if (!payload || !canImport) return;
     setMessage(null);
     setIsImporting(true);
     try {
-      const result = await Api.importData({ name: payload.name, data: payload.data, overwriteYears, importYears });
-      qc.invalidateQueries({ queryKey: ['years'] });
-      setMessage({
-        type: 'ok',
-        text: `Import completed. Imported ${result.imported?.length ?? 0}, skipped ${result.skipped?.length ?? 0}.`,
+      const result = await Api.importData({
+        ...payload, overwriteYears, importYears, collections: collectionModes,
       });
+      const affectedYears = new Set<number>(result.imported ?? []);
+      await Promise.all([
+        qc.invalidateQueries({ queryKey: ['years'] }),
+        qc.invalidateQueries({
+          predicate: ({ queryKey: [kind, typeOrYear, ledgerYear] }) =>
+            ((kind === 'entries' || kind === 'entry-groups') && affectedYears.has(Number(ledgerYear))) ||
+            (kind === 'tags' && affectedYears.has(Number(typeOrYear))),
+        }),
+        ...(result.collections?.savings ? [qc.invalidateQueries({ queryKey: savingsQueryKey })] : []),
+        ...(result.collections?.subscriptions ? [qc.invalidateQueries({ queryKey: subscriptionsQueryKey })] : []),
+      ]);
+      const imported = [
+        ...(affectedYears.size ? [plural(affectedYears.size, 'year')] : []),
+        ...(result.collections?.savings ? [plural(result.collections.savings, 'savings goal')] : []),
+        ...(result.collections?.subscriptions ? [plural(result.collections.subscriptions, 'subscription')] : []),
+      ];
+      setMessage({ type: 'ok', text: imported.length ? `Imported ${imported.join(', ')}.` : 'No data imported.' });
       setYears([]);
+      setCollections({});
+      setCollectionModes(skipCollections);
       setWarnings([]);
       setPayload(null);
-      setConfirmOverwrite(false);
+      setConfirmReplacement(false);
     } catch (err) {
+      if (err instanceof ApiError && err.body?.error === 'SUBSCRIPTION_LIMIT' && subscriptions &&
+          typeof err.body.existing === 'number' && typeof err.body.limit === 'number') {
+        setCollections({
+          ...collections,
+          subscriptions: { ...subscriptions, existing: err.body.existing, limit: err.body.limit },
+        });
+        setConfirmReplacement(false);
+        return;
+      }
       const parsed = parseImportError(err);
       if (parsed.kind === 'overwrite_required') {
         if (parsed.years.length > 0) {
           setYears((prev) =>
-            prev.map((item) => (parsed.years.includes(item.year) ? { ...item, exists: true, overwrite: false } : item))
+            prev.map((item) => (parsed.years.includes(item.year) ? { ...item, exists: true, mode: 'skip' } : item))
           );
         }
-        setConfirmOverwrite(false);
+        setConfirmReplacement(false);
         setMessage({ type: 'err', text: parsed.message });
         return;
       }
@@ -282,82 +381,72 @@ export function ImportModal() {
       icon={<Icon name="table-import" />}
       onClose={() => closeModal('import')}
       size="md"
+      disableClose={isValidating || isImporting}
     >
       <div className="dialog-form">
-        <div className="dialog-import-actions">
-          <Button onClick={downloadTemplate}>Download template</Button>
-          <Button variant="ghost" onClick={openGuide}>Guide (wiki)</Button>
-          <Button
-            variant="primary"
-            icon="table-import"
-            disabled={payload ? !canImport : false}
-            loading={payload ? isImporting : isValidating}
-            onClick={payload ? handleConfirmImport : handleImportClick}
-          >
-            {payload ? 'Confirm import' : 'Import'}
-          </Button>
-          <input
-            ref={inputRef}
-            type="file"
-            accept=".xlsx"
-            hidden
-            onChange={handleFileChange}
-          />
-        </div>
+        <input ref={inputRef} type="file" accept=".xlsx" hidden onChange={handleFileChange} />
+        {payload ? (
+          <div className="dialog-import-file">
+            <strong>{payload.name}</strong>
+            <Button variant="ghost" disabled={isImporting} onClick={handleImportClick}>Change file</Button>
+          </div>
+        ) : (
+          <div className="dialog-import-actions">
+            <Button onClick={downloadTemplate} disabled={isValidating}>Download template</Button>
+            <Button variant="ghost" onClick={openGuide}>Guide (wiki)</Button>
+          </div>
+        )}
 
-        <div role="group" aria-labelledby="import-summary-label" className={`dialog-years-field ${summaryActive ? '' : 'is-inactive'}`}>
-          <p id="import-summary-label" className="ui-field-label">Import summary</p>
-          <div className="dialog-years">
-            {years.map((item) => {
-              const status = item.exists ? (item.overwrite ? 'is-overwrite' : 'is-existing') : 'is-new';
+        {payload && (years.length > 0 || visibleCollections.length > 0) && (
+          <ul className="dialog-import-rows" aria-label="Import selection">
+            {visibleCollections.map(key => {
+              const preview = collections[key];
+              if (!preview) return null;
+              const unit = key === 'savings' ? 'goal' : 'subscription';
+              const mode = collectionModes[key];
+              const count = mode === 'replace' ? preview.count : preview.existing + (mode === 'append' ? preview.count : 0);
               return (
-                <button
-                  key={item.year}
-                  type="button"
-                  className={`dialog-year ${status}`}
-                  aria-pressed={item.exists ? item.overwrite : true}
-                  aria-disabled={!item.exists}
-                  onClick={() => {
-                    if (!item.exists) return;
-                    // A changed selection replaces the previous result message. Messages
-                    // are no longer cleared while years are marked for overwrite, so a
-                    // failed import (busy, expired session) stays visible for the retry.
-                    setMessage(null);
-                    setYears((prev) =>
-                      prev.map((yearItem) =>
-                        yearItem.year === item.year
-                          ? { ...yearItem, overwrite: !yearItem.overwrite }
-                          : yearItem
-                      )
-                    );
+                <ImportChoice
+                  key={key}
+                  name={collectionLabels[key]}
+                  details={`${plural(preview.count, unit)} in file · ${preview.existing} in Mopay`}
+                  hint={`${plural(count, unit)} ${mode === 'skip' ? 'kept' : 'after import'}`}
+                  error={key === 'subscriptions' ? subscriptionAllocationError : undefined}
+                  mode={mode}
+                  canAdd
+                  canReplace={preview.existing > 0}
+                  disabled={isImporting}
+                  onChange={value => {
+                    changeSelection();
+                    setCollectionModes(modes => ({ ...modes, [key]: value }));
                   }}
-                >
-                  {item.year}
-                </button>
+                />
               );
             })}
-            {!years.length && <p className="dialog-years-empty">Import a template</p>}
-          </div>
-          {years.some((item) => typeof item.incomes === 'number') && (
-            <ul className="dialog-import-counts">
-              {years.map((item) => (
-                <li key={item.year}>
-                  <strong>{item.year}</strong>{' '}
-                  {[
-                    plural(item.incomes ?? 0, 'income'),
-                    plural(item.expenses ?? 0, 'expense'),
-                    plural(item.groups ?? 0, 'group'),
-                    plural(item.goals ?? 0, 'savings goal'),
-                  ].join(', ')}
-                </li>
-              ))}
-            </ul>
-          )}
-          <ul className="dialog-legend">
-            <li><span className="dialog-year is-existing" aria-hidden="true" />Exists in DB - default skip. Overwrite by marking.</li>
-            <li><span className="dialog-year is-new" aria-hidden="true" />Ready to import.</li>
+            {years.map(item => {
+              const entries = (item.incomes ?? 0) + (item.expenses ?? 0);
+              const entryCount = `${entries} ${entries === 1 ? 'entry' : 'entries'}`;
+              return (
+                <ImportChoice
+                  key={item.year}
+                  name={String(item.year)}
+                  details={`${entryCount} in file · ${item.exists ? 'year exists' : 'new year'}`}
+                  hint={item.mode !== 'skip'
+                    ? `${entryCount} after import`
+                    : item.exists ? 'Current entries kept' : 'Year skipped'}
+                  mode={item.mode}
+                  canAdd={!item.exists}
+                  canReplace={item.exists}
+                  disabled={isImporting}
+                  onChange={value => {
+                    changeSelection();
+                    setYears(previous => previous.map(year => year.year === item.year ? { ...year, mode: value } : year));
+                  }}
+                />
+              );
+            })}
           </ul>
-        </div>
+        )}
 
         {message && (
           <Callout tone={message.type === 'ok' ? 'success' : 'danger'} role={message.type === 'ok' ? 'status' : 'alert'}>
@@ -387,21 +476,33 @@ export function ImportModal() {
             </ul>
           </Callout>
         )}
-        {overwriteYears.length > 0 && (
-          <label className="dialog-confirm">
-            <input
-              type="checkbox"
-              checked={confirmOverwrite}
-              onChange={(event) => setConfirmOverwrite(event.target.checked)}
-            />
-            <span>Agree to overwrite: {overwriteYears.join(', ')}</span>
-          </label>
+        {replacements.length > 0 && (
+          <Callout tone="warning">
+            <label className="dialog-confirm">
+              <input
+                type="checkbox"
+                checked={confirmReplacement}
+                disabled={isImporting}
+                aria-describedby="import-replacement-details"
+                onChange={(event) => setConfirmReplacement(event.target.checked)}
+              />
+              <span>Confirm replacement</span>
+            </label>
+            <p id="import-replacement-details">{replacements.join(' ')}</p>
+          </Callout>
         )}
 
         <div className="ui-dialog-actions">
-          <Button variant="ghost" onClick={() => closeModal('import')}>
-            Close
-          </Button>
+          <Button variant="ghost" disabled={isValidating || isImporting} onClick={() => closeModal('import')}>Close</Button>
+          {payload ? (
+            <Button variant="primary" icon="table-import" disabled={!canImport} loading={isImporting} onClick={handleConfirmImport}>
+              Import
+            </Button>
+          ) : (
+            <Button variant="primary" icon="table-import" loading={isValidating} onClick={handleImportClick}>
+              Choose XLSX file
+            </Button>
+          )}
         </div>
       </div>
     </ModalBase>

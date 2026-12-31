@@ -44,6 +44,10 @@ export async function api(path: string, init?: RequestInit) {
   }
   return body;
 }
+export const savingsQueryKey = ['savings'] as const;
+export type WorkbookCollection = 'savings' | 'subscriptions';
+export type CollectionImportMode = 'skip' | 'append' | 'replace';
+
 export const Api = {
   meta: () => api('/api/meta'),
   verifyPin: (pin: string) => api('/api/pin/verify', { method: 'POST', body: JSON.stringify({ pin }) }),
@@ -60,6 +64,7 @@ export const Api = {
     save: (input: SubscriptionInput, id?: number) =>
       api(id === undefined ? '/api/subscriptions' : `/api/subscriptions/${id}`, { method: id === undefined ? 'POST' : 'PATCH', body: JSON.stringify(input) }),
     archive: (id: number) => api(`/api/subscriptions/${id}/archive`, { method: 'POST' }),
+    remove: (id: number) => api(`/api/subscriptions/${id}`, { method: 'DELETE' }),
   },
   entries: {
     list: (type: 'income'|'expense', year: number) => api(`/api/entries?type=${type}&year=${year}`),
@@ -79,8 +84,8 @@ export const Api = {
       api('/api/entry-groups/order', { method: 'PATCH', body: JSON.stringify(payload) }),
   },
   savings: {
-    list: (year: number) => api(`/api/savings?year=${year}`),
-    addGoal: (payload: { year: number; name: string; targetValue: number | null }) => api('/api/savings', { method: 'POST', body: JSON.stringify(payload) }),
+    list: () => api('/api/savings'),
+    addGoal: (payload: { name: string; targetValue: number | null }) => api('/api/savings', { method: 'POST', body: JSON.stringify(payload) }),
     updateGoal: (id: number, payload: { name?: string; targetValue?: number | null }) => api(`/api/savings/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
     removeGoal: (id: number) => api(`/api/savings/${id}`, { method: 'DELETE' }),
     addItem: (goalId: number) => api(`/api/savings/${goalId}/items`, { method: 'POST', body: JSON.stringify({}) }),
@@ -99,10 +104,10 @@ export const Api = {
     remove: (entryId: number, month: string) =>
       api(`/api/tags?entryId=${entryId}&month=${month}`, { method: 'DELETE' }),
   },
-  exportYears: async (years: number[]) => {
+  exportWorkbook: async (selection: { years: number[]; savings: boolean; subscriptions: boolean }) => {
     const res = await fetch(`${BASE}/api/export`, {
       method: 'POST',
-      body: JSON.stringify({ years }),
+      body: JSON.stringify(selection),
       headers: authHeaders(),
     });
     if (!res.ok) throw new Error('Export failed');
@@ -122,6 +127,6 @@ export const Api = {
   },
   validateImportTemplate: (payload: { name: string; data: string }) =>
     api('/api/import/validate', { method: 'POST', body: JSON.stringify(payload) }),
-  importData: (payload: { name: string; data: string; overwriteYears: number[]; importYears: number[] }) =>
+  importData: (payload: { name: string; data: string; overwriteYears: number[]; importYears: number[]; collections: Record<WorkbookCollection, CollectionImportMode> }) =>
     api('/api/import', { method: 'POST', body: JSON.stringify(payload) }),
 };

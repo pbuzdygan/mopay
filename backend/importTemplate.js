@@ -2,6 +2,9 @@
 // validate endpoint can run the same parse as the import itself (dry run) and
 // report structural problems with sheet/cell locations before any write.
 
+import { MAX_SUBSCRIPTIONS, parseSubscription, validDate } from './subscriptionInput.js';
+import { GLOBAL_SHEETS, globalSheetTitle, ledgerExportTitle, NOTE_ONLY_TAG_FILL } from './workbookFormat.js';
+
 export const TEMPLATE_MARKER = 'Mopay Import Template';
 export const MONTH_COLUMNS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const NAME_MAX = 80;
@@ -31,11 +34,9 @@ export const getCellText = (value) => {
   return '';
 };
 
-// Returns { value } for a usable amount or { error } describing why the cell
-// cannot be read. Empty cells are 0 and '-' means "no value" (null), matching
-// the editor and the export format.
-export const readAmount = (raw) => {
-  if (raw === null || raw === undefined) return { value: 0 };
+// Ledger months use null for a blank cell. Savings uses its own blank-value rules.
+export const readAmount = (raw, { blankValue = 0 } = {}) => {
+  if (raw === null || raw === undefined) return { value: blankValue };
   if (typeof raw === 'number') return Number.isFinite(raw) ? { value: raw } : { error: 'is not a finite number' };
   if (raw instanceof Date) return { error: 'is a date, expected an amount' };
   if (typeof raw === 'object') {
@@ -44,14 +45,14 @@ export const readAmount = (raw) => {
         return { error: 'is a formula without a calculated value; open and save the file in a spreadsheet app' };
       }
       if (raw.result && typeof raw.result === 'object' && 'error' in raw.result) return { error: `is a formula error (${raw.result.error})` };
-      return readAmount(raw.result);
+      return readAmount(raw.result, { blankValue });
     }
-    if ('richText' in raw || 'text' in raw) return readAmount(getCellText(raw));
+    if ('richText' in raw || 'text' in raw) return readAmount(getCellText(raw), { blankValue });
     return { error: 'has an unsupported value' };
   }
   if (typeof raw !== 'string') return { error: 'has an unsupported value' };
   const text = raw.trim();
-  if (text === '') return { value: 0 };
+  if (text === '') return { value: blankValue };
   if (text === '-' || text === '–') return { value: null };
   // Accept spaces/non-breaking spaces as thousands separators and one decimal comma.
   const cleaned = text.replace(/[\s ]+/g, '').replace(',', '.');
@@ -95,10 +96,10 @@ const getCellFillHex = (cell) => {
   return hex;
 };
 
-const parseTagFromCell = (cell) => {
+const parseTagFromCell = (cell, exported) => {
   const noteText = getNoteText(cell?.note);
   const fillHex = getCellFillHex(cell);
-  const color = fillHex ? TAG_COLOR_HEX_TO_NAME.get(fillHex) ?? 'grey' : null;
+  const color = exported && fillHex === NOTE_ONLY_TAG_FILL ? 'none' : fillHex && (TAG_COLOR_HEX_TO_NAME.get(fillHex) ?? 'grey');
   if (!color && !noteText) return null;
   return { color: color ?? (noteText ? 'grey' : 'none'), text: noteText };
 };
@@ -112,76 +113,99 @@ const cellAddress = (row, column) => `${columnLetter(column)}${row}`;
 
 const textAt = (sheet, row, column) => getCellText(sheet.getCell(row, column).value);
 
-// Finds section label rows in template order (first match after the previous
-// section) so an entry named like a later section cannot move the boundary.
-const locateSections = (sheet) => {
+const LEDGER_HEADER = ['Name', ...MONTH_COLUMNS];
+const LEGACY_SUMMARY_HEADERS = ['Sum', 'Avg', 'Comment'];
+const LEGACY_ROW_TYPE_COLUMN = 17;
+const hasCellValue = (cell) => {
+  const { value } = cell;
+  return value != null && (typeof value !== 'string' || value.trim() !== '');
+};
+
+function exportCommentColumn(sheet, headerRow) {
+  if (!LEDGER_HEADER.every((header, index) => textAt(sheet, headerRow, index + 1) === header)) return null;
+  if (textAt(sheet, headerRow, COMMENT_COLUMN) === 'Comment') return COMMENT_COLUMN;
+  if (LEGACY_SUMMARY_HEADERS.every((header, index) => textAt(sheet, headerRow, COMMENT_COLUMN + index) === header)) {
+    return COMMENT_COLUMN + LEGACY_SUMMARY_HEADERS.length - 1;
+  }
+  return null;
+}
+
+function locateSections(sheet, exported) {
   const found = {};
+  const labels = exported ? ['Incomes', 'Expenses'] : SECTION_LABELS;
   let from = 1;
-  for (const label of SECTION_LABELS) {
+  for (const label of labels) {
     for (let row = from; row <= sheet.rowCount; row += 1) {
-      if (textAt(sheet, row, 1) === label) {
-        found[label] = row;
-        from = row + 1;
-        break;
-      }
+      if (textAt(sheet, row, 1) !== label) continue;
+      if (exported && !exportCommentColumn(sheet, row + 1)) continue;
+      found[label] = row;
+      from = row + 1;
+      break;
     }
   }
   return found;
-};
+}
 
 const isUngroupedName = (name) => !name || name.toLowerCase() === 'ungrouped';
 
-function parseEntriesSection(sheet, label, sections, report) {
+function parseEntriesSection(sheet, label, sections, report, exported, legacyExport) {
   const items = [];
   const labelRow = sections[label];
   if (!labelRow) {
     report.warning(`${label} section not found; no ${label.toLowerCase()} will be imported`, sheet.name);
     return items;
   }
-  const endMarker = `End of ${label}`;
-  // A section ends at its own marker, at 'Total', or at the next section label,
-  // so a deleted end marker can no longer swallow the following sections.
-  const stopLabels = new Set([endMarker, 'Total', ...SECTION_LABELS.filter((item) => item !== label)]);
+  const lastRow = exported && label === 'Incomes' ? sections.Expenses - 1 : sheet.rowCount;
+  const stopLabels = new Set([`End of ${label}`, 'Total', ...SECTION_LABELS.filter((item) => item !== label)]);
   let row = labelRow + 1;
+  const commentColumn = exported ? exportCommentColumn(sheet, row) : COMMENT_COLUMN;
   if (textAt(sheet, row, 1) === 'Name') row += 1;
-  let groupName = null;
-  for (; row <= sheet.rowCount; row += 1) {
+  for (; row <= lastRow; row += 1) {
     const nameText = textAt(sheet, row, 1);
-    if (stopLabels.has(nameText)) break;
+    const legacyType = legacyExport ? textAt(sheet, row, LEGACY_ROW_TYPE_COLUMN) : '';
+    if (!exported && stopLabels.has(nameText)) break;
+    // In earlier exports Q identifies the generated footer. Inserted rows can leave it blank.
+    if (legacyType === 'Total' && nameText === 'Total') continue;
+    const comment = clampText(textAt(sheet, row, commentColumn), COMMENT_MAX);
+    const hasMonthData = () => MONTH_COLUMNS.some((_, index) => {
+      const cell = sheet.getCell(row, index + 2);
+      return hasCellValue(cell) || Boolean(cell.note);
+    });
     const groupMatch = GROUP_HEADER.exec(nameText);
-    if (groupMatch) {
+    if (groupMatch && (!exported || legacyType === 'Group' || legacyType === 'Ungrouped' ||
+        (!legacyType && !comment && !hasMonthData()))) {
       const name = clampText(groupMatch[1], GROUP_NAME_MAX);
-      groupName = isUngroupedName(name) ? null : name;
-      items.push({ kind: 'group', name: groupName });
+      const ungrouped = legacyType
+        ? legacyType === 'Ungrouped'
+        : !name || ((!exported || legacyExport) && isUngroupedName(name));
+      items.push({ kind: 'group', name: ungrouped ? null : name });
       continue;
     }
 
     const months = [];
     const tags = {};
-    let hasAmounts = false;
     MONTH_COLUMNS.forEach((month, index) => {
       const cell = sheet.getCell(row, 2 + index);
-      const amount = readAmount(cell.value);
+      const amount = readAmount(cell.value, { blankValue: null });
       if (amount.error) {
         if (nameText) report.error(`${month} amount ${amount.error}`, sheet.name, cellAddress(row, 2 + index));
-        else hasAmounts = true;
-        months.push(0);
+        months.push(null);
         return;
       }
-      if (amount.value !== 0) hasAmounts = true;
       months.push(amount.value);
-      const tag = parseTagFromCell(cell);
+      const tag = parseTagFromCell(cell, exported);
       if (tag) tags[month] = tag;
     });
     if (!nameText) {
-      // Blank spacer rows are fine; amounts without a name would be lost.
-      if (hasAmounts) report.error('row has amounts but no name in column A', sheet.name, cellAddress(row, 1));
+      // A spacer has no input cells. A value of zero still needs an entry name.
+      if (hasMonthData()) report.error('row has amounts but no name in column A', sheet.name, cellAddress(row, 1));
+      else if (comment) report.error('row has a comment but no name in column A', sheet.name, cellAddress(row, 1));
       continue;
     }
     items.push({
       kind: 'entry',
       name: clampText(nameText, NAME_MAX),
-      comment: clampText(textAt(sheet, row, COMMENT_COLUMN), COMMENT_MAX),
+      comment,
       months,
       tags,
       row,
@@ -218,7 +242,10 @@ function parseSavingsSection(sheet, sections, report) {
         || textAt(sheet, row + 2, startCol) !== 'Name'
         || textAt(sheet, row + 2, startCol + 1) !== 'Value') continue;
 
-      const targetValue = amountAt(row + 1, startCol + 1);
+      const targetCell = sheet.getCell(row + 1, startCol + 1);
+      const rawTarget = targetCell.value;
+      const noTarget = rawTarget == null || typeof rawTarget === 'string' && ['', '-', '–', '—'].includes(rawTarget.trim());
+      const targetValue = noTarget ? null : amountAt(row + 1, startCol + 1);
       const items = [];
       for (let r = row + 3; r <= lastRow; r += 1) {
         const nameText = textAt(sheet, r, startCol);
@@ -234,6 +261,114 @@ function parseSavingsSection(sheet, sections, report) {
     }
   }
   return goals;
+}
+
+const rowHasValues = (sheet, row, columns) =>
+  Array.from({ length: columns }, (_, i) => sheet.getCell(row, i + 1).value)
+    .some(value => value != null && (typeof value !== 'string' || value.trim() !== ''));
+
+function parseGlobalSheet(sheet, definition, report, parseRows) {
+  const title = globalSheetTitle(definition.name);
+  const marker = textAt(sheet, 1, 1);
+  if (marker !== title && marker !== `${title} 2`) {
+    report.error('keep the worksheet title', sheet.name, 'A1');
+    return [];
+  }
+  if (definition.headers.some((header, index) => {
+    if (textAt(sheet, 3, index + 1) === header) return false;
+    report.error(`expected column "${header}"`, sheet.name, cellAddress(3, index + 1));
+    return true;
+  })) return [];
+  return parseRows(sheet, report);
+}
+
+function parseGlobalSavings(sheet, report) {
+  const goals = new Map();
+  const items = [];
+  const fail = (row, column, message) => report.error(message, sheet.name, cellAddress(row, column));
+  for (let row = 4; row <= sheet.rowCount; row += 1) {
+    if (!rowHasValues(sheet, row, GLOBAL_SHEETS.savings.headers.length)) continue;
+    const type = textAt(sheet, row, 1).toLowerCase();
+    const key = textAt(sheet, row, 2);
+    const name = textAt(sheet, row, 3);
+    const target = sheet.getCell(row, 4).value;
+    const itemName = textAt(sheet, row, 5);
+    const amount = sheet.getCell(row, 6).value;
+    if (!key || key.length > 80) {
+      fail(row, 2, 'enter a Goal key of up to 80 characters');
+      continue;
+    }
+    if (type === 'goal') {
+      if (!name || name.length > NAME_MAX) fail(row, 3, 'enter a goal name of up to 80 characters');
+      if (itemName || amount != null && amount !== '') fail(row, itemName ? 5 : 6, 'put item data on an Item row');
+      if (goals.has(key)) {
+        fail(row, 2, 'Goal key already declared');
+        continue;
+      }
+      const parsed = readAmount(target);
+      if (parsed.error) fail(row, 4, parsed.error);
+      goals.set(key, { name, targetValue: target == null || target === '' ? null : parsed.value, items: [] });
+    } else if (type === 'item') {
+      if (name || target != null && target !== '') fail(row, name ? 3 : 4, 'put goal data on a Goal row');
+      if (itemName.length > NAME_MAX) fail(row, 5, 'item name can contain up to 80 characters');
+      const parsed = readAmount(amount);
+      if (parsed.error || parsed.value === null || amount == null || typeof amount === 'string' && !amount.trim()) {
+        fail(row, 6, parsed.error ?? 'enter an amount');
+      }
+      items.push({ row, key, name: itemName, value: parsed.value });
+    } else {
+      fail(row, 1, 'enter Goal or Item');
+    }
+  }
+  for (const { row, key, ...item } of items) {
+    const goal = goals.get(key);
+    if (goal) goal.items.push(item);
+    else fail(row, 2, 'Goal key does not reference a Goal row');
+  }
+  return [...goals.values()];
+}
+
+const subscriptionColumns = {
+  name: 1, kind: 2, cycleMonths: 3, startOn: 4, priceMinor: 5, firstChargeOn: 6,
+  cancelBy: 7, trialEndsOn: 8, manageUrl: 9, notes: 10, cancelledOn: 11,
+};
+
+function parseGlobalSubscriptions(sheet, report) {
+  const subscriptions = [];
+  for (let row = 4; row <= sheet.rowCount; row += 1) {
+    if (!rowHasValues(sheet, row, GLOBAL_SHEETS.subscriptions.headers.length)) continue;
+    const fail = (field, message) =>
+      report.error(message, sheet.name, cellAddress(row, subscriptionColumns[field] ?? 1));
+    const text = (field) => textAt(sheet, row, subscriptionColumns[field]);
+    const date = (field) => {
+      const raw = sheet.getCell(row, subscriptionColumns[field]).value;
+      const value = raw instanceof Date && Number.isFinite(raw.getTime())
+        ? raw.toISOString().slice(0, 10)
+        : raw == null || typeof raw === 'string' ? text(field) : '#invalid';
+      return value || null;
+    };
+    const price = text('priceMinor').replace(/[\s ]/g, '').replace(',', '.');
+    const match = /^(\d+)(?:\.(\d{1,2}))?$/.exec(price);
+    const rawPrice = sheet.getCell(row, subscriptionColumns.priceMinor).value;
+    const hasPrice = rawPrice != null && (typeof rawPrice !== 'string' || rawPrice.trim() !== '');
+    const priceMinor = !hasPrice ? null : match
+      ? 100 * Number(match[1]) + Number((match[2] ?? '').padEnd(2, '0'))
+      : NaN;
+    const cancelledOn = date('cancelledOn');
+    if (cancelledOn && !validDate(cancelledOn)) fail('cancelledOn', 'enter a calendar date as YYYY-MM-DD');
+    const parsed = parseSubscription({
+      name: text('name'), kind: text('kind').toLowerCase(), cycleMonths: Number(text('cycleMonths')),
+      priceMinor, startOn: date('startOn'), firstChargeOn: date('firstChargeOn'),
+      cancelBy: date('cancelBy'), trialEndsOn: date('trialEndsOn'),
+      manageUrl: text('manageUrl') || null, notes: text('notes'),
+    }, null, null, { restore: true });
+    if (parsed.error) fail(parsed.field, parsed.error);
+    else {
+      subscriptions.push({ ...parsed.value, cancelledOn });
+      if (subscriptions.length === MAX_SUBSCRIPTIONS + 1) fail('name', `at most ${MAX_SUBSCRIPTIONS} subscriptions are allowed`);
+    }
+  }
+  return subscriptions;
 }
 
 function createReport() {
@@ -276,47 +411,75 @@ function exampleWarnings(sheet, incomes, expenses, goals, report) {
 export function parseImportTemplate(workbook) {
   const report = createReport();
   const years = [];
+  const globals = { savings: [], subscriptions: [] };
+  const seenGlobal = new Set();
+  const legacySavings = [];
   const sheets = workbook.worksheets ?? [];
   if (!sheets.length) report.error('the file contains no worksheets');
   for (const sheet of sheets) {
     const name = String(sheet.name ?? '').trim();
+    const globalKey = Object.keys(GLOBAL_SHEETS).find(key => GLOBAL_SHEETS[key].name.toLowerCase() === name.toLowerCase());
+    if (globalKey) {
+      const definition = GLOBAL_SHEETS[globalKey];
+      if (seenGlobal.has(globalKey)) report.error(`only one ${definition.name} sheet is allowed`, name);
+      else {
+        seenGlobal.add(globalKey);
+        globals[globalKey] = parseGlobalSheet(sheet, definition, report,
+          globalKey === 'savings' ? parseGlobalSavings : parseGlobalSubscriptions);
+      }
+      continue;
+    }
     if (!/^\d{4}$/.test(name)) {
       report.error(name.toUpperCase() === 'YYYY'
         ? 'rename sheet "YYYY" to the year it contains, for example 2026'
-        : `sheet name "${name}" is not a year; every sheet must be named with a four-digit year (remove other sheets)`, name);
+        : `sheet name "${name}" is not a year; use a four-digit year, Savings or Subscriptions`, name);
       continue;
     }
     if (years.some((item) => item.year === Number(name))) {
       report.error(`year ${name} appears in more than one sheet`, name);
       continue;
     }
-    if (textAt(sheet, 1, 1) !== TEMPLATE_MARKER) {
+    const marker = textAt(sheet, 1, 1);
+    const legacyExport = marker === `Mopay Export 2 - ${name}`;
+    const exported = legacyExport || marker === ledgerExportTitle(name);
+    if (!exported && marker !== TEMPLATE_MARKER) {
       report.error(`cell A1 must contain "${TEMPLATE_MARKER}" (keep the template title row)`, name, 'A1');
       continue;
     }
-    const sections = locateSections(sheet);
+    const sections = locateSections(sheet, exported);
+    if (exported && (!sections.Incomes || !sections.Expenses)) {
+      report.error('keep the Incomes and Expenses section labels and column headers', name);
+      continue;
+    }
     if (!sections.Incomes && !sections.Expenses && !sections.Savings) {
       report.error('no Incomes, Expenses or Savings section label found in column A', name);
       continue;
     }
-    const incomes = parseEntriesSection(sheet, 'Incomes', sections, report);
-    const expenses = parseEntriesSection(sheet, 'Expenses', sections, report);
+    const incomes = parseEntriesSection(sheet, 'Incomes', sections, report, exported, legacyExport);
+    const expenses = parseEntriesSection(sheet, 'Expenses', sections, report, exported, legacyExport);
     const goals = parseSavingsSection(sheet, sections, report);
-    exampleWarnings(sheet, incomes, expenses, goals, report);
+    if (!exported) exampleWarnings(sheet, incomes, expenses, goals, report);
+    if (goals.length) legacySavings.push({ year: Number(name), goals });
     const countGroups = (items) => new Set(items.filter((item) => item.kind === 'group' && item.name).map((item) => item.name)).size;
     years.push({
       year: Number(name),
-      sheet,
+      exported,
       incomes,
       expenses,
-      goals,
       counts: {
         incomes: incomes.filter((item) => item.kind === 'entry').length,
         expenses: expenses.filter((item) => item.kind === 'entry').length,
         groups: countGroups(incomes) + countGroups(expenses),
-        goals: goals.length,
       },
     });
+  }
+  if (legacySavings.length) {
+    if (globals.savings.length) {
+      report.error('keep Savings in either the Savings sheet or legacy year sections', 'Savings');
+    } else {
+      globals.savings = legacySavings.flatMap(({ goals }) => goals);
+      report.warning(`Legacy Savings from ${legacySavings.map(({ year }) => year).join(', ')} will be imported as one global collection.`, 'Savings');
+    }
   }
   if (report.errorCount) {
     const hidden = report.errorCount - report.errors.length;
@@ -328,7 +491,7 @@ export function parseImportTemplate(workbook) {
       warnings: report.warnings,
     };
   }
-  return { ok: true, years, warnings: report.warnings };
+  return { ok: true, years, globals, warnings: report.warnings };
 }
 
 // Builds the bounded JSON body returned for an unusable template.

@@ -6,8 +6,10 @@
 .subscription-summary > div + div { border-left: 1px solid var(--border); }
 .subscription-summary dt { color: var(--text-2); font-size: var(--fs-small); }
 .subscription-summary dd { margin: 3px 0 0; font-size: var(--fs-h3); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
-.subscription-list-actions { display: flex; justify-content: flex-end; }
+.subscription-list-actions { display: none; justify-content: flex-end; }
+.subscription-list-actions:has(> button) { display: flex; }
 .subscription-list-actions button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-text); }
+.subscription-sort-mobile { display: none; }
 .subscription-list, .subscription-agenda ul { list-style: none; margin: 0; padding: 0; }
 .subscription-list-head,
 .subscription-row {
@@ -19,6 +21,13 @@
   text-align: left;
 }
 .subscription-list-head { font-size: var(--fs-caption); font-weight: var(--fw-semibold); color: var(--text-2); }
+.subscription-sort-column {
+  display: flex; align-items: center; gap: var(--sp-4); min-width: 0; padding: 3px 0;
+  border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
+}
+.subscription-sort-column:hover, .subscription-sort-column[aria-pressed="true"] { color: var(--accent-text); }
+.subscription-sort-column .ui-icon { flex: none; }
+.subscription-sort-ascending { transform: rotate(180deg); }
 .subscription-row, .subscription-agenda-item {
   width: 100%; min-height: 48px; border: 0; border-top: 1px solid var(--border);
   background: transparent; color: var(--text-1); font: inherit; overflow-wrap: anywhere;
@@ -71,6 +80,7 @@
 .subscription-extra summary { color: var(--accent-text); cursor: pointer; }
 .subscription-extra .ui-field { margin-top: var(--sp-8); }
 .subscription-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-8); }
+.subscription-dialog-actions .subscription-delete-action { margin-inline-end: auto; color: var(--danger); }
 .subscription-details { display: grid; gap: var(--sp-12); }
 .subscription-details p { margin: 0; }
 .subscription-details-status { color: var(--text-2); font-weight: var(--fw-semibold); }
@@ -86,6 +96,10 @@
   .subscription-summary > div { padding: var(--sp-8); }
   .subscription-summary dt { font-size: var(--fs-caption); }
   .subscription-summary dd { font-size: var(--fs-body); }
+  .subscription-list-actions:not(:empty) { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-8); }
+  .subscription-list-actions > button { margin-inline-start: auto; }
+  .subscription-sort-mobile { display: grid; flex: 1 1 140px; min-width: 0; max-width: 230px; }
+  .subscription-sort-mobile .ui-input { font-size: 16px; }
   .subscription-list-head { display: none; }
   .subscription-row { grid-template-columns: minmax(0, 1fr) minmax(0, .7fr) 16px; row-gap: 3px; padding: var(--sp-8) var(--sp-12); }
   .subscription-list li:first-child .subscription-row { border-top: 0; border-radius: var(--r-lg) var(--r-lg) 0 0; }

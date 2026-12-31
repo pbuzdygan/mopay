@@ -27,6 +27,7 @@ export function useShellEffects() {
   const year = useAppStore((s) => s.year);
   const setYear = useAppStore((s) => s.setYear);
   const tab = useAppStore((s) => s.tab);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const editMode = useAppStore((s) => s.editMode);
   const setEditMode = useAppStore((s) => s.setEditMode);
   const openModal = useAppStore((s) => s.openModal);
@@ -35,14 +36,18 @@ export function useShellEffects() {
 
   useEffect(() => {
     if (!yearsQ.isSuccess) return;
-    if (years.length === 0 && !initiateYear) openModal('initiateYear');
-    if (years.length > 0 && initiateYear) closeModal('initiateYear');
-  }, [yearsQ.isSuccess, years, initiateYear, openModal, closeModal]);
+    const needsYear = !settingsOpen && (tab === 'expenses' || tab === 'incomes') && !years.length;
+    if (needsYear && !initiateYear) openModal('initiateYear');
+    if (!needsYear && initiateYear) closeModal('initiateYear');
+  }, [yearsQ.isSuccess, years.length, settingsOpen, tab, initiateYear, openModal, closeModal]);
 
   useEffect(() => {
-    if (!years.length) return;
+    if (!years.length) {
+      if (year !== null && yearsQ.isSuccess) setYear(null);
+      return;
+    }
     if (!year || !years.includes(year)) setYear(years[years.length - 1]);
-  }, [years, year, setYear]);
+  }, [years, year, setYear, yearsQ.isSuccess]);
 
   useEffect(() => {
     if (tab !== 'expenses' && tab !== 'incomes' && editMode) setEditMode(null);

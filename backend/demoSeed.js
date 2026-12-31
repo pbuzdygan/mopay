@@ -25,7 +25,7 @@ export function seedDemo(db, state) {
     for (const table of ['entry_tags', 'entries', 'entry_groups', 'savings_items', 'savings_goals', 'years']) db.exec(`DELETE FROM ${table}`);
     const groupInsert = db.prepare('INSERT INTO entry_groups(type,name,year_id,sort_index) VALUES(?,?,?,?)');
     const entryInsert = db.prepare(`INSERT INTO entries(type,name,year_id,group_id,comment,sort_index,${months.map(m => `"${m}"`).join(',')}) VALUES(${Array(18).fill('?').join(',')})`);
-    const goalInsert = db.prepare('INSERT INTO savings_goals(year_id,name,target_value,sort_index) VALUES(?,?,?,?)');
+    const goalInsert = db.prepare('INSERT INTO savings_goals(name,target_value,sort_index) VALUES(?,?,?)');
     const itemInsert = db.prepare('INSERT INTO savings_items(goal_id,name,value,sort_index) VALUES(?,?,?,?)');
     for (const year of [state.year - 1, state.year]) {
       const yearId = db.prepare('INSERT INTO years(year) VALUES(?)').run(year).lastInsertRowid;
@@ -42,14 +42,14 @@ export function seedDemo(db, state) {
         }
         entryInsert.run(type, type === 'expense' ? 'Miscellaneous' : 'One-off bonus', yearId, null, 'Ungrouped sample', position, ...months.map((_, m) => encryptNumber(m === 0 ? 120 : 0)));
       }
-      for (const [index, name] of ['Emergency fund', 'Summer holiday', 'New bicycle', 'Home improvements'].entries()) {
-        const target = [12000, 5000, 2000, 8000][index];
-        const goalId = goalInsert.run(yearId, name, encryptNumber(target), index).lastInsertRowid;
-        const progress = [0.65, 0.35, 1, 0.15][index];
-        const balance = Math.round(target * progress);
-        const contribution = Math.floor(balance / 3);
-        for (let i = 0; i < 3; i++) itemInsert.run(goalId, `Contribution ${i + 1}`, encryptNumber(i === 2 ? balance - contribution * 2 : contribution), i);
-      }
+    }
+    for (const [index, name] of ['Emergency fund', 'Summer holiday', 'New bicycle', 'Home improvements'].entries()) {
+      const target = [12000, 5000, 2000, 8000][index];
+      const goalId = goalInsert.run(name, encryptNumber(target), index).lastInsertRowid;
+      const progress = [0.65, 0.35, 1, 0.15][index];
+      const balance = Math.round(target * progress);
+      const contribution = Math.floor(balance / 3);
+      for (let i = 0; i < 3; i++) itemInsert.run(goalId, `Contribution ${i + 1}`, encryptNumber(i === 2 ? balance - contribution * 2 : contribution), i);
     }
     const put = db.prepare('INSERT OR REPLACE INTO meta(key,value) VALUES(?,?)');
     for (const [key, value] of Object.entries({ demo_owner: DEMO_OWNER, demo_generation: state.generation, demo_seed_version: '1', demo_years: JSON.stringify([state.year - 1, state.year]), enc_key_fingerprint: KEY_FINGERPRINT })) put.run(key, value);

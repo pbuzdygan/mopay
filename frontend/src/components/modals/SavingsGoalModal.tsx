@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Api } from '../../api';
+import { Api, savingsQueryKey } from '../../api';
 import { useAppStore } from '../../store';
 import { ModalBase } from './ModalBase';
 import { Button, Callout, Input } from '../ui';
@@ -8,7 +8,6 @@ import { formatCurrency, parseCurrencyInput } from '../../utils/currency';
 
 export function SavingsGoalModal() {
   const qc = useQueryClient();
-  const year = useAppStore((s) => s.year);
   const { goalModal, closeGoalModal } = useAppStore((s) => ({
     goalModal: s.goalModal,
     closeGoalModal: s.closeGoalModal,
@@ -26,11 +25,8 @@ export function SavingsGoalModal() {
   const revertingTargetRef = useRef(false);
 
   const editingGoal = (() => {
-    if (!open || !year || editingId == null) return null;
-    const cached = qc.getQueryData<{ goals: Array<{ id: number; name: string; targetValue: number | null }> }>([
-      'savings',
-      year,
-    ]);
+    if (!open || editingId == null) return null;
+    const cached = qc.getQueryData<{ goals: Array<{ id: number; name: string; targetValue: number | null }> }>(savingsQueryKey);
     return cached?.goals?.find((g) => g.id === editingId) ?? null;
   })();
 
@@ -80,7 +76,7 @@ export function SavingsGoalModal() {
   };
 
   async function submit() {
-    if (!year || !name.trim() || saving) return;
+    if (!name.trim() || saving) return;
     const trimmedName = name.trim();
     const targetValue = targetDraft.trim() ? parseCurrencyInput(targetDraft) : null;
 
@@ -90,7 +86,7 @@ export function SavingsGoalModal() {
       if (editingId) {
         await Api.savings.updateGoal(editingId, { name: trimmedName, targetValue });
       } else {
-        await Api.savings.addGoal({ year, name: trimmedName, targetValue });
+        await Api.savings.addGoal({ name: trimmedName, targetValue });
       }
     } catch {
       // The dialog stays open with the typed values so the user can retry.
@@ -100,7 +96,7 @@ export function SavingsGoalModal() {
       setSaving(false);
     }
 
-    qc.invalidateQueries({ queryKey: ['savings', year] });
+    qc.invalidateQueries({ queryKey: savingsQueryKey });
     handleClose();
   }
 
@@ -156,7 +152,7 @@ export function SavingsGoalModal() {
           <Button variant="ghost" onClick={handleClose}>
             Cancel
           </Button>
-          <Button type="submit" variant="primary" disabled={!name.trim() || !year} loading={saving}>
+          <Button type="submit" variant="primary" disabled={!name.trim()} loading={saving}>
             {editingId ? 'Save changes' : 'Add goal'}
           </Button>
         </div>

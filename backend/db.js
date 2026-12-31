@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from './runtimeConfig.js';
 import { checkFile, readState, reserveGeneration, DEMO_OWNER } from './demoState.js';
 import { seedDemo } from './demoSeed.js';
+import { migrateGlobalSavings } from './savingsMigration.js';
 
 const dbFile = config.dbFile;
 const previousState = readState(config.stateFile);
@@ -56,6 +57,7 @@ if (Number.isFinite(busyTimeoutMs) && busyTimeoutMs >= 0) {
 
 const schema = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
 db.exec(schema);
+migrateGlobalSavings(db);
 if (config.demo) seedDemo(db, demoState);
 
 export default db;

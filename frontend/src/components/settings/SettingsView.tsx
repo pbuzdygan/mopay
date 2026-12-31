@@ -201,11 +201,11 @@ function YearsSection() {
       setBusy(false);
       return;
     }
-    // A previously deleted year can still have cached ledger or savings queries.
+    // A previously deleted year can still have cached ledger queries.
     qc.removeQueries({
       predicate: ({ queryKey: [kind, typeOrYear, ledgerYear] }) =>
         ((kind === 'entries' || kind === 'entry-groups') && ledgerYear === year) ||
-        ((kind === 'tags' || kind === 'savings') && typeOrYear === year),
+        (kind === 'tags' && typeOrYear === year),
     });
     // F29 fix: refresh the year list before switching, otherwise the year
     // guard sees an unknown year and switches back (Phase 0 finding).
@@ -226,7 +226,7 @@ function YearsSection() {
       {demo ? (
         <div className="prefs-note"><Callout>Demo data is read only. Years cannot be created or deleted.</Callout></div>
       ) : (
-        <Row title="Create year" description="Start a new year for entries and savings. It becomes the working year." stack>
+        <Row title="Create year" description="Start a new year for entries. It becomes the working year." stack>
           {() => (
             <form className="prefs-inline-form" onSubmit={(event) => void add(event)}>
               <Input
@@ -292,7 +292,7 @@ function DataSection() {
 
   return (
     <Section id="data" title="Import & export">
-      <Row title="Export data" description="Download selected years as an XLSX workbook.">
+      <Row title="Export data" description="Download selected years, Savings and Subscriptions as an XLSX workbook.">
         {() => <Button icon="table-export" onClick={() => openModal('export')}>Export…</Button>}
       </Row>
       {demo ? (
@@ -300,7 +300,7 @@ function DataSection() {
       ) : (
         <Row
           title="Import data"
-          description="Upload a filled template. You review a summary and confirm before anything is overwritten."
+          description="Upload a completed template or a Mopay export. Review what will be imported or replaced."
         >
           {() => (
             <div className="prefs-actions">
@@ -422,7 +422,7 @@ function DangerSection() {
       ) : (
         <Row
           title="Delete years"
-          description="Permanently removes entries, tags and savings of the selected years. The working year cannot be deleted; choose another working year first."
+          description="Permanently removes entries, groups and tags of the selected years. The working year cannot be deleted; choose another working year first."
           stack
         >
           {() => (

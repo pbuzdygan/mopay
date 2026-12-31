@@ -1,25 +1,37 @@
 # Changelog
 
-## v2.0.4
+## v2.1.0
 
 ### New Features
 
 - Added **Subscriptions** with paid and trial plans, search, a monthly calendar, and exportable cancellation deadlines. Track the schedule and monthly cost estimate independently of the working year.
-- In Settings → Years → Create year, choose **Based on year** to copy Income and Expense entries, groups, comments and ordering from an existing year. Monthly amounts, tags and savings start empty. **Empty year** remains the default, and the new year becomes the working year.
+- Sort subscriptions by name, billing cycle, price per cycle or next action. Active and archived subscriptions can be permanently deleted after confirmation.
+- In Settings → Years → Create year, choose **Based on year** to copy Income and Expense entries, groups, comments and ordering from an existing year. Monthly amounts and tags start empty. **Empty year** remains the default, and the new year becomes the working year.
+- **Savings** goals and their items are shared across years. Overview shows current savings balances for any selected year, and Savings stays available when a year is deleted or replaced.
 
 ### Improvements
 
 - Overview shows the two most urgent subscription deadlines and opens their details directly. Predictability starts collapsed.
+- **Mark cancelled** uses the calendar-cancel icon.
 - New Income and Expense entries start with blank months. Clearing a monthly amount restores the dash and excludes that month from the entry average. An explicitly entered zero counts towards the average.
 - Tag colour markers now sit on the right edge of month cells in the desktop grid and rows in the mobile month list, closer to the amount they mark.
+- The [XLSX template, import and export](docs/IMPORT_EXPORT.md) use separate **Savings** and **Subscriptions** worksheets. Both can be transferred without a yearly ledger, and Subscriptions includes archived records.
+- Current XLSX exports can be imported directly. The import preview offers separate Skip, Add and Replace choices for Savings and Subscriptions and summarises the records selected for replacement in one confirmation. Adding subscriptions checks the combined total against the 500-record limit.
 
 ### Bug Fixes
 
 - Subscription details open at their final position when selected from Overview.
+- The XLSX template leaves example amounts blank. Blank monthly cells import as a dash in the ledger, and an explicit zero imports as zero.
+- Ledger rows added by hand to a Mopay export validate and import using the visible columns. New yearly worksheets contain the underlying ledger data, without calculated totals or averages. The importer accepts earlier exports and ignores their saved totals and averages.
 
 ### Security
 
 - Updated the transitive `minimatch` dependency in the backend and frontend build tooling to 11.0.25 to address GHSA-p9q2-3w37-w9wr.
+
+### Upgrade Notes
+
+- Back up the SQLite database before upgrading. At startup, Mopay moves existing yearly Savings goals and their items into the shared Savings collection. Each existing goal is preserved separately, including goals with the same name. Restore the pre-upgrade backup if rolling back to an older version.
+- Older import templates with Savings in yearly sheets are still supported. To import data from an older styled XLSX export, copy it into the current template.
 
 ## v2.0.3
 

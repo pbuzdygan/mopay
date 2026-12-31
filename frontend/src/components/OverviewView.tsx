@@ -1,6 +1,6 @@
 import { useMemo, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Api } from '../api';
+import { Api, savingsQueryKey } from '../api';
 import { useAppStore } from '../store';
 import {
   buildAnnualComparison,
@@ -50,9 +50,8 @@ function useReportData() {
     enabled,
   });
   const savings = useQuery({
-    queryKey: ['savings', year],
-    queryFn: () => Api.savings.list(year!),
-    enabled,
+    queryKey: savingsQueryKey,
+    queryFn: Api.savings.list,
   });
   const previousIncomes = useQuery({
     queryKey: ['entries', 'income', previousYear],
@@ -142,7 +141,10 @@ export function OverviewView() {
   );
 
   if (!year) {
-    return <OverviewState message="Select a year to unlock yearly analytics." alerts={alerts} />;
+    return <div className="overview-view">
+      <OverviewState message="Create a year to see income and expense reports." alerts={alerts} />
+      <SavingsCard story={savingsStory} error={savings.isError && !savings.data} onOpenSavings={() => goTo('savings')} />
+    </div>;
   }
 
   if (isLoading) {

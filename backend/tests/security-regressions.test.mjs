@@ -214,7 +214,7 @@ test('PIN endpoint rejects compressed request bodies and stays healthy', async (
 });
 
 test('malformed and bounded export inputs return 400 without terminating backend', async () => {
-  for (const body of [undefined, {}, { years: [] }, { years: '2026' },
+  for (const body of [undefined, {}, { years: [], savings: false, subscriptions: false }, { years: '2026' }, { years: [2026], savings: 'no' },
     ...[{}, null, '2026', true, 2026.5, 999, 10000].map(year => ({ years: [year] })),
     { years: Array(101).fill(2026) },
   ]) {
@@ -226,26 +226,34 @@ test('malformed and bounded export inputs return 400 without terminating backend
   await assertAlive();
 });
 
-test('export deduplicates valid years and template remains a readable XLSX', async () => {
+test('export deduplicates valid years and the XLSX template leaves sample amounts blank', async () => {
   const response = await request('/api/export', { method: 'POST', body: { years: Array(100).fill(2026) } });
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-disposition'), /mopay_export.xlsx/);
   const workbook = new ExcelJS.Workbook();
   await workbook.xlsx.load(Buffer.from(await response.arrayBuffer()));
-  assert.deepEqual(workbook.worksheets.map(sheet => sheet.name), ['2026']);
+  assert.deepEqual(workbook.worksheets.map(sheet => sheet.name), ['2026', 'Savings', 'Subscriptions']);
   const template = await request('/api/import/template');
   assert.equal(template.status, 200);
   assert.match(template.headers.get('content-disposition'), /mopay_import_template.xlsx/);
   const templateWorkbook = new ExcelJS.Workbook();
   await templateWorkbook.xlsx.load(Buffer.from(await template.arrayBuffer()));
-  assert.equal(templateWorkbook.worksheets[0].name, 'YYYY');
-  templateWorkbook.worksheets[0].name = '2028';
+  assert.deepEqual(templateWorkbook.worksheets.map(sheet => sheet.name), ['YYYY', 'Savings', 'Subscriptions']);
+  const yearSheet = templateWorkbook.worksheets[0];
+  const examples = yearSheet.getRows(1, yearSheet.rowCount)
+    .filter(row => /^Example (Ungrouped )?(Income|Expense)$/.test(row.getCell(1).text));
+  assert.equal(examples.length, 4);
+  for (const row of examples) {
+    const months = Array.from({ length: 12 }, (_, index) => row.getCell(index + 2).value);
+    assert.deepEqual(months, Array(12).fill(null), row.getCell(1).text);
+  }
+  yearSheet.name = '2028';
   const data = Buffer.from(await templateWorkbook.xlsx.writeBuffer()).toString('base64');
   const validated = await json('/api/import/validate', {
     method: 'POST', body: { name: 'mopay_import_template.xlsx', data },
   });
   assert.equal(validated.status, 200);
-  assert.deepEqual(validated.body.years, [{ year: 2028, exists: false, incomes: 2, expenses: 2, groups: 2, goals: 1 }]);
+  assert.deepEqual(validated.body.years, [{ year: 2028, exists: false, incomes: 2, expenses: 2, groups: 2 }]);
   assert.match(validated.body.warnings[0].message, /template example rows will be imported/);
 });
 
@@ -264,6 +272,7 @@ test('template without example group imports ungrouped rows; structure errors na
   const income = sheet.getRow(rowOf('Example Ungrouped Income'));
   income.getCell(1).value = 'Salary';
   income.getCell(2).value = 4200;
+  income.getCell(4).value = 0;
   const expense = sheet.getRow(rowOf('Example Ungrouped Expense'));
   expense.getCell(1).value = 'Rent';
   expense.getCell(3).value = '1 250,50';
@@ -279,12 +288,12 @@ test('template without example group imports ungrouped rows; structure errors na
   const body = { name: 'mopay_import_template (1).xlsx', data: await encode(), importYears: [2031], overwriteYears: [] };
   const validated = await json('/api/import/validate', { method: 'POST', body });
   assert.equal(validated.status, 200);
-  assert.deepEqual(validated.body.years, [{ year: 2031, exists: false, incomes: 1, expenses: 1, groups: 0, goals: 1 }]);
+  assert.deepEqual(validated.body.years, [{ year: 2031, exists: false, incomes: 1, expenses: 1, groups: 0 }]);
   const imported = await json('/api/import', { method: 'POST', body });
   assert.equal(imported.status, 200);
   assert.deepEqual(imported.body.imported, [2031]);
   const incomes = (await json('/api/entries?type=income&year=2031')).body.entries;
-  assert.deepEqual(incomes.map(entry => [entry.name, entry.groupId, entry.Jan]), [['Salary', null, 4200]]);
+  assert.deepEqual(incomes.map(entry => [entry.name, entry.groupId, entry.Jan, entry.Feb, entry.Mar]), [['Salary', null, 4200, null, 0]]);
   const expenses = (await json('/api/entries?type=expense&year=2031')).body.entries;
   assert.deepEqual(expenses.map(entry => [entry.name, entry.groupId, entry.Feb]), [['Rent', null, 1250.5]]);
   assert.equal(db.prepare("SELECT COUNT(*) n FROM entry_groups g JOIN years y ON y.id=g.year_id WHERE y.year=2031").get().n, 0);
@@ -580,6 +589,34 @@ test('subscriptions validate input, encrypt prices, project dates and survive wo
     { kind: 'review', date: '2000-01-14' });
 });
 
+test('deleting active and archived subscriptions needs a session and removes only the selected records', async () => {
+  const created = await json('/api/subscriptions', { method: 'POST', body: {
+    name: 'Temporary subscription', kind: 'paid', cycleMonths: 1, priceMinor: 750,
+    startOn: '2040-08-03', firstChargeOn: '2040-08-03',
+  } });
+  assert.equal(created.status, 201);
+  const id = created.body.id;
+  const remove = (value, auth = true) => json(`/api/subscriptions/${value}`, { method: 'DELETE', auth });
+  const calendar = () => json('/api/subscriptions?month=2040-08');
+  const before = (await calendar()).body;
+  assert.ok(before.events.some(event => event.subscriptionId === id));
+  assert.equal((await remove(id, false)).status, 401);
+  assert.equal((await remove('1.5')).status, 400);
+  assert.equal((await remove('9007199254740992')).status, 400);
+  assert.deepEqual((await calendar()).body, before);
+
+  assert.equal((await remove(id)).status, 200);
+  assert.equal((await remove(id)).status, 404);
+  const after = (await calendar()).body;
+  assert.deepEqual(after.subscriptions, before.subscriptions.filter(item => item.id !== id));
+  assert.deepEqual(after.events, before.events.filter(event => event.subscriptionId !== id));
+
+  const archived = before.subscriptions.find(item => item.cancelledOn);
+  assert.ok(archived);
+  assert.equal((await remove(archived.id)).status, 200);
+  assert.deepEqual((await calendar()).body.subscriptions, after.subscriptions.filter(item => item.id !== archived.id));
+});
+
 test('year creation can copy ledger structure atomically with blank months and fresh IDs', async () => {
   const addYear = (body, options) => json('/api/years', { method: 'POST', body, ...options });
   const ledger = async (year, type) => ({
@@ -601,7 +638,7 @@ test('year creation can copy ledger structure atomically with blank months and f
     await create('/api/tags', { entryId: id, month: 'Jan', color: 'green', text: 'Synthetic tag note' });
     await create('/api/entries', { year: 2040, type, name: 'Miscellaneous' });
   }
-  await create('/api/savings', { year: 2040, name: 'Synthetic goal', targetValue: 100 });
+  const savingsId = await create('/api/savings', { name: 'Synthetic goal', targetValue: 100 });
 
   const payload = { year: 2041, basedOnYear: 2040 };
   assert.equal((await addYear(payload, { auth: false })).status, 401);
@@ -648,7 +685,9 @@ test('year creation can copy ledger structure atomically with blank months and f
   }
   assert.equal((await json('/api/tags?year=2040')).body.tags.length, 2);
   assert.deepEqual((await json('/api/tags?year=2041')).body.tags, []);
-  assert.deepEqual((await json('/api/savings?year=2041')).body.goals, []);
+  const globalSavings = (await json('/api/savings')).body.goals;
+  assert.ok(globalSavings.some(goal => goal.id === savingsId));
+  assert.deepEqual((await json('/api/savings?year=2041')).body.goals, globalSavings);
 });
 
 test('browser security headers cover healthy, denied, malformed and static responses', async () => {
@@ -673,4 +712,168 @@ test('browser security headers cover healthy, denied, malformed and static respo
     if (endpoint.startsWith('/api/')) assert.equal(response.headers.get('cache-control'), 'no-store');
     await response.arrayBuffer();
   }
+});
+
+test('XLSX restores ledger, Savings and Subscriptions independently and rolls back a failed replacement', async () => {
+  const year = 2045;
+  await create('/api/years', { year });
+  const groupId = await create('/api/entry-groups', { year, type: 'income', name: 'Synthetic group' });
+  const id = await create('/api/entries', { year, type: 'income', name: 'Total', groupId });
+  assert.equal((await json(`/api/entries/${id}`, { method: 'PATCH', body: { Jan: 0, Dec: -12.34, comment: 'Synthetic comment' } })).status, 200);
+  await create('/api/tags', { entryId: id, month: 'Jan', color: 'none', text: 'Synthetic note' });
+
+  const savingsId = await create('/api/savings', { name: 'Synthetic workbook goal', targetValue: null });
+  await create('/api/savings', { name: 'Synthetic workbook goal', targetValue: 0 });
+  await create(`/api/savings/${savingsId}/items`, { name: 'Withdrawal', value: -7.25 });
+  await create(`/api/savings/${savingsId}/items`, { value: 0 });
+  const trial = await json('/api/subscriptions', { method: 'POST', body: {
+    name: 'Workbook trial', kind: 'trial', cycleMonths: 3, startOn: '2099-01-03',
+    cancelBy: '2099-01-28', manageUrl: 'https://example.test/account', notes: 'Synthetic trial',
+  } });
+  assert.equal(trial.status, 201);
+  assert.equal((await json(`/api/subscriptions/${trial.body.id}/archive`, { method: 'POST' })).status, 200);
+  const paid = await json('/api/subscriptions', { method: 'POST', body: {
+    name: 'Workbook paid', kind: 'paid', cycleMonths: 12, startOn: '2000-01-01',
+    firstChargeOn: '2000-01-31', priceMinor: 871,
+  } });
+  assert.equal(paid.status, 201);
+  // Simulate a deadline which passed after it was saved.
+  db.prepare("UPDATE subscriptions SET cancel_by = '2000-01-29' WHERE id = ?").run(paid.body.id);
+
+  const getSavings = async () => (await json('/api/savings')).body.goals.map(({ id, sortIndex, items, ...goal }) => ({
+    ...goal, items: items.map(({ name, value }) => ({ name, value })),
+  }));
+  const getSubscriptions = async () =>
+    (await json('/api/subscriptions')).body.subscriptions.map(({ id, nextAction, ...subscription }) => subscription);
+  const savingsBefore = await getSavings();
+  const subsBefore = await getSubscriptions();
+  const exportResult = await request('/api/export', { method: 'POST', body: { years: [year] } });
+  assert.equal(exportResult.status, 200);
+  assert.equal(exportResult.headers.get('cache-control'), 'no-store');
+  const edited = new ExcelJS.Workbook();
+  await edited.xlsx.load(Buffer.from(await exportResult.arrayBuffer()));
+  const ledger = edited.getWorksheet(String(year));
+  assert.equal(ledger.columnCount, 14);
+  const rows = ledger.getRows(1, ledger.rowCount);
+  for (const section of ['Incomes', 'Expenses']) {
+    const title = rows.find(row => row.getCell(1).value === section);
+    assert.ok(title);
+    assert.ok(!title.values.some(value => typeof value === 'number'));
+    assert.equal(ledger.getCell(title.number + 1, 14).value, 'Comment');
+  }
+  assert.equal(edited.getWorksheet('Savings').getCell('A1').value, 'Mopay Savings');
+  assert.equal(edited.getWorksheet('Subscriptions').getCell('A1').value, 'Mopay Subscriptions');
+  // Insert entries using only the visible ledger fields, then append one to Expenses.
+  const appendedIncome = ['Expenses', 152.5, null, 0, '0', '-'];
+  appendedIncome[13] = 'Added in Excel';
+  const incomeRow = ledger.getRows(1, ledger.rowCount).find(row => row.getCell(1).value === 'Total');
+  assert.ok(incomeRow);
+  ledger.insertRow(incomeRow.number + 1, appendedIncome);
+  ledger.addRow(['Group: Groceries', -9]);
+  const data = Buffer.from(await edited.xlsx.writeBuffer()).toString('base64');
+  const payload = { name: 'workbook.xlsx', data };
+  const preview = await json('/api/import/validate', { method: 'POST', body: payload });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.deepEqual(preview.body.years, [{ year, exists: true, incomes: 2, expenses: 1, groups: 1 }]);
+  assert.equal(preview.body.collections.savings.count, savingsBefore.length);
+  assert.equal(preview.body.collections.subscriptions.count, subsBefore.length);
+
+  const conflict = await json('/api/import', {
+    method: 'POST', body: { ...payload, importYears: [], collections: { savings: 'add' } },
+  });
+  assert.equal(conflict.status, 409);
+  assert.equal(conflict.body.existing.savings, savingsBefore.length);
+  assert.deepEqual(await getSavings(), savingsBefore);
+
+  const overwriteYear = await json('/api/import', {
+    method: 'POST', body: { ...payload, importYears: [year], overwriteYears: [year], collections: {} },
+  });
+  assert.equal(overwriteYear.status, 200, JSON.stringify(overwriteYear.body));
+  const incomes = (await json(`/api/entries?type=income&year=${year}`)).body.entries;
+  const income = incomes.find(entry => entry.name === 'Total');
+  assert.deepEqual([income.comment, income.Jan, income.Feb, income.Decm], ['Synthetic comment', 0, null, -12.34]);
+  const added = incomes.find(entry => entry.name === 'Expenses');
+  assert.deepEqual([added.comment, added.Jan, added.Feb, added.Mar, added.Apr, added.May, added.groupId],
+    ['Added in Excel', 152.5, null, 0, 0, null, income.groupId]);
+  const [expense] = (await json(`/api/entries?type=expense&year=${year}`)).body.entries;
+  assert.deepEqual([expense.name, expense.Jan, expense.groupId], ['Group: Groceries', -9, null]);
+  const [tag] = (await json(`/api/tags?year=${year}`)).body.tags;
+  assert.deepEqual([tag.color, tag.text], ['none', 'Synthetic note']);
+  assert.deepEqual(await getSavings(), savingsBefore);
+  assert.deepEqual(await getSubscriptions(), subsBefore);
+
+  assert.equal((await json('/api/years', { method: 'DELETE', body: { years: [year] } })).status, 200);
+  assert.deepEqual(await getSavings(), savingsBefore);
+  assert.deepEqual(await getSubscriptions(), subsBefore);
+
+  const mixedImport = { ...payload, importYears: [year], collections: { savings: 'replace', subscriptions: 'replace' } };
+  db.exec(`CREATE TRIGGER reject_workbook_paid BEFORE INSERT ON subscriptions WHEN NEW.name = 'Workbook paid'
+    BEGIN SELECT RAISE(ABORT, 'Synthetic subscription insert failure'); END`);
+  try {
+    assert.equal((await json('/api/import', { method: 'POST', body: mixedImport })).status, 400);
+    assert.deepEqual(await getSavings(), savingsBefore);
+    assert.deepEqual(await getSubscriptions(), subsBefore);
+    assert.ok(!(await json('/api/years')).body.years.includes(year));
+  } finally {
+    db.exec('DROP TRIGGER reject_workbook_paid');
+  }
+
+  const onlyGlobals = await request('/api/export', { method: 'POST', body: { years: [], savings: true, subscriptions: true } });
+  assert.equal(onlyGlobals.status, 200);
+  const globalsPayload = { ...payload, data: Buffer.from(await onlyGlobals.arrayBuffer()).toString('base64') };
+  const globalPreview = await json('/api/import/validate', { method: 'POST', body: globalsPayload });
+  assert.equal(globalPreview.status, 200);
+  assert.deepEqual(globalPreview.body.years, []);
+  db.transaction(() => {
+    db.exec('DELETE FROM savings_items; DELETE FROM savings_goals; DELETE FROM subscriptions');
+  })();
+  const restored = await json('/api/import', {
+    method: 'POST', body: { ...globalsPayload, importYears: [], collections: { savings: 'add', subscriptions: 'add' } },
+  });
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
+  assert.deepEqual(restored.body.collections, { savings: savingsBefore.length, subscriptions: subsBefore.length });
+  assert.deepEqual(await getSavings(), savingsBefore);
+  assert.deepEqual(await getSubscriptions(), subsBefore);
+  assert.ok(!(await json('/api/years')).body.years.includes(year));
+  assert.ok(db.prepare('SELECT price_minor FROM subscriptions WHERE name = ?').get('Workbook paid').price_minor.startsWith('enc:'));
+
+  const savingsRows = () => db.prepare('SELECT * FROM savings_goals ORDER BY sort_index, id').all();
+  const subscriptionRows = () => db.prepare('SELECT * FROM subscriptions ORDER BY id').all();
+  const replaceOrAppend = (collections) => json('/api/import', {
+    method: 'POST', body: { ...globalsPayload, importYears: [], collections },
+  });
+  const originalGoals = savingsRows();
+  const appendSavings = await replaceOrAppend({ savings: 'append', subscriptions: 'replace' });
+  assert.equal(appendSavings.status, 200, JSON.stringify(appendSavings.body));
+  assert.deepEqual(savingsRows().slice(0, originalGoals.length), originalGoals);
+  assert.deepEqual(await getSavings(), [...savingsBefore, ...savingsBefore]);
+  assert.deepEqual(await getSubscriptions(), subsBefore);
+
+  const originalSubscriptions = subscriptionRows();
+  const appendSubscriptions = await replaceOrAppend({ savings: 'replace', subscriptions: 'append' });
+  assert.equal(appendSubscriptions.status, 200, JSON.stringify(appendSubscriptions.body));
+  assert.deepEqual(subscriptionRows().slice(0, originalSubscriptions.length), originalSubscriptions);
+  assert.deepEqual(await getSavings(), savingsBefore);
+  assert.deepEqual(await getSubscriptions(), [...subsBefore, ...subsBefore]);
+
+  const limit = globalPreview.body.collections.subscriptions.limit;
+  assert.equal(limit, 500);
+  const fillSubscriptions = db.prepare(`INSERT INTO subscriptions (name, kind, cycle_months, start_on, notes, cancelled_on)
+    VALUES ('Archived fixture', 'trial', 1, '2026-01-01', '', '2026-01-02')`);
+  db.transaction(() => {
+    const remaining = limit - subscriptionRows().length;
+    for (let i = 0; i < remaining; i += 1) fillSubscriptions.run();
+  })();
+  const beforeCapacityFailure = { savings: savingsRows(), subscriptions: subscriptionRows() };
+  const atCapacity = await replaceOrAppend({ savings: 'replace', subscriptions: 'append' });
+  assert.equal(atCapacity.status, 409);
+  assert.equal(atCapacity.body.error, 'SUBSCRIPTION_LIMIT');
+  assert.equal(atCapacity.body.existing, limit);
+  assert.deepEqual(savingsRows(), beforeCapacityFailure.savings);
+  assert.deepEqual(subscriptionRows(), beforeCapacityFailure.subscriptions);
+
+  const replaceAtCapacity = await replaceOrAppend({ savings: 'skip', subscriptions: 'replace' });
+  assert.equal(replaceAtCapacity.status, 200, JSON.stringify(replaceAtCapacity.body));
+  assert.deepEqual(await getSubscriptions(), subsBefore);
+  assert.deepEqual(savingsRows(), beforeCapacityFailure.savings);
 });

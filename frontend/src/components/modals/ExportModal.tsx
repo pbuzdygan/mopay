@@ -11,12 +11,17 @@ export function ExportModal(){
   const yearsQ = useQuery({ queryKey: ['years'], queryFn: Api.years.list });
   const years = (yearsQ.data?.years ?? []) as number[];
   const [sel, setSel] = useState<number[]>([]);
+  const [savings, setSavings] = useState(true);
+  const [subscriptions, setSubscriptions] = useState(true);
+  const canExport = Boolean(sel.length || savings || subscriptions);
   const [message, setMessage] = useState<null | { type: 'ok' | 'err'; text: string }>(null);
   const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
     if (!open) {
       setSel([]);
+      setSavings(true);
+      setSubscriptions(true);
       setMessage(null);
       setIsExporting(false);
     }
@@ -31,13 +36,12 @@ export function ExportModal(){
   }, [message]);
 
   async function doExport(){
-    if (!sel.length) return;
+    if (!canExport) return;
     setIsExporting(true);
     setMessage(null);
     try {
-      await Api.exportYears(sel);
-      setMessage({ type: 'ok', text: `Export completed. Exported ${sel.length} year(s).` });
-      setSel([]);
+      await Api.exportWorkbook({ years: sel, savings, subscriptions });
+      setMessage({ type: 'ok', text: 'Export completed.' });
     } catch {
       setMessage({ type: 'err', text: 'Export failed. Please try again.' });
     } finally {
@@ -71,21 +75,32 @@ export function ExportModal(){
             {!years.length && <p className="dialog-years-empty">No years available.</p>}
           </div>
         </div>
+        <div role="group" aria-labelledby="export-global-label" className="dialog-years-field">
+          <p id="export-global-label" className="ui-field-label">Include across all years</p>
+          <label className="dialog-confirm">
+            <input type="checkbox" checked={savings} onChange={(event) => setSavings(event.target.checked)} />
+            <span>Savings</span>
+          </label>
+          <label className="dialog-confirm">
+            <input type="checkbox" checked={subscriptions} onChange={(event) => setSubscriptions(event.target.checked)} />
+            <span>Subscriptions</span>
+          </label>
+        </div>
         {message && (
           <Callout tone={message.type === 'ok' ? 'success' : 'danger'} role={message.type === 'ok' ? 'status' : 'alert'}>
             {message.text}
           </Callout>
         )}
         <div className="ui-dialog-actions dialog-actions-split">
-          <Button variant="ghost" onClick={() => setSel([])} disabled={!sel.length || isExporting}>
+          <Button variant="ghost" onClick={() => { setSel([]); setSavings(false); setSubscriptions(false); }} disabled={!canExport || isExporting}>
             Clear selection
           </Button>
           <span className="dialog-actions-end">
             <Button variant="ghost" onClick={() => closeModal('export')}>
               Close
             </Button>
-            <Button variant="primary" icon="table-export" disabled={!sel.length} loading={isExporting} onClick={doExport}>
-              {`Export ${sel.length ? `${sel.length}` : ''}`}
+            <Button variant="primary" icon="table-export" disabled={!canExport} loading={isExporting} onClick={doExport}>
+              Export
             </Button>
           </span>
         </div>

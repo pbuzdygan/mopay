@@ -66,7 +66,7 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
       if (path === '/api/entries') return ok({ entries: year === 2026 ? state.entries[type] : year === 2025 ? state.previous[type] : [] });
       if (path === '/api/entry-groups') return ok({ groups: year === 2026 ? state.groups[type] : [] });
       if (path === '/api/tags') return ok({ tags: year === 2026 ? state.tags : [] });
-      if (path === '/api/savings') return ok({ goals: year === 2026 ? state.savings : [] });
+      if (path === '/api/savings') return ok({ goals: state.savings });
       if (path === '/api/subscriptions') {
         const month = url.searchParams.get('month') ?? '2026-10';
         const subscriptions = state.subscriptions.map((item) => ({
@@ -87,16 +87,29 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
     if (method === 'POST' && path === '/api/import/validate') {
       return ok({
         ok: true,
-        years: [
-          { year: 2026, exists: true, incomes: 1, expenses: 12, groups: 2, goals: 0 },
-          { year: 2027, exists: false, incomes: 3, expenses: 0, groups: 0, goals: 1 },
+        years: ['globals.xlsx', 'at-limit.xlsx'].includes(body.name) ? [] : [
+          { year: 2026, exists: true, incomes: 1, expenses: 12, groups: 2 },
+          { year: 2027, exists: false, incomes: 3, expenses: 0, groups: 0 },
         ],
+        collections: {
+          savings: { count: 1, existing: state.savings.length, items: 1 },
+          subscriptions: body.name === 'at-limit.xlsx'
+            ? { count: 2, existing: 499, limit: 500 }
+            : { count: 1, existing: body.name === 'globals.xlsx' ? 4 : 0, limit: 500 },
+        },
         warnings: [{ sheet: '2027', message: 'template example rows will be imported as real data: group "Example name". Delete them if not needed.' }],
       });
     }
     if (method === 'POST' && path === '/api/import') {
       state.years = [...new Set([...state.years, ...body.importYears])].sort();
-      return ok({ ok: true, imported: body.importYears, skipped: [] });
+      const collections = {};
+      if (body.collections.savings !== 'skip') {
+        const goal = { id: 501, name: 'Imported goal', targetValue: null, sortIndex: 1, items: [] };
+        state.savings = body.collections.savings === 'append' ? [...state.savings, goal] : [goal];
+        collections.savings = 1;
+      }
+      if (body.collections.subscriptions !== 'skip') collections.subscriptions = 1;
+      return ok({ ok: true, imported: body.importYears, skipped: [], collections });
     }
     if (method === 'POST' && path === '/api/entry-groups') {
       const group = { id: nextId++, name: body.name, sortIndex: 9 };
@@ -117,6 +130,11 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
     }
     if (method === 'POST' && /^\/api\/subscriptions\/\d+\/archive$/.test(path)) {
       state.subscriptions.find(item => item.id === Number(path.split('/')[3])).cancelledOn = '2026-10-09';
+      return ok();
+    }
+    if (method === 'DELETE' && /^\/api\/subscriptions\/\d+$/.test(path)) {
+      if (!state.subscriptions.some(item => item.id === id)) return route.fulfill({ status: 404, json: { error: 'Subscription not found' } });
+      state.subscriptions = state.subscriptions.filter(item => item.id !== id);
       return ok();
     }
     if (method === 'DELETE' && path === '/api/years') { state.years = state.years.filter(item => !body.years.includes(item)); return ok(); }
@@ -275,8 +293,7 @@ async function openApp({ mobile, width, theme, encryption, years, subscriptions,
     });
     await page.goto('http://mopay.test/');
     // The app always starts on Overview (plan D1); most scenarios then open a section.
-    // Without any year, the first-run dialog asks for one instead.
-    if (years?.length === 0) await ui.dialog(page, 'Initiate MOPAY').waitFor();
+    if (years?.length === 0) await page.getByText('Create a year to see income and expense reports.').waitFor();
     else await ui.annualTotals(page).waitFor();
     assert.equal(await ui.currentSection(page), 'Overview');
     if (section) {
@@ -438,13 +455,87 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     const calendar = Buffer.concat(chunks).toString();
     assert.match(calendar, /DTSTART;VALUE=DATE:20261015\r\n/);
     assert.ok(calendar.includes('Trial\\, sample\\;'));
-    await detail.getByRole('button', { name: 'Mark cancelled', exact: true }).click();
+    const markCancelled = detail.getByRole('button', { name: 'Mark cancelled', exact: true });
+    assert.match(await markCancelled.locator('.ui-icon').getAttribute('style'), /calendar-cancel\.svg/);
+    await markCancelled.click();
     await detail.getByRole('button', { name: 'Archive subscription', exact: true }).click();
     await detail.waitFor({ state: 'detached' });
     await page.getByText('No events on this day.', { exact: true }).waitFor();
     await page.getByRole('button', { name: context.mobile ? 'Show list' : 'List', exact: true }).click();
     await page.getByRole('button', { name: 'Show archived', exact: true }).click();
-    await page.getByRole('button', { name: /Trial, sample;.*Cancelled/ }).waitFor();
+    const archived = page.getByRole('button', { name: /Trial, sample;.*Cancelled/ });
+    await archived.click();
+    await detail.getByRole('button', { name: 'Delete', exact: true }).click();
+    await detail.getByRole('button', { name: 'Delete permanently', exact: true }).click();
+    await detail.waitFor({ state: 'detached' });
+    await search.fill('');
+    await page.getByText('No archived subscriptions', { exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+  }));
+
+  test(`${label}: sort subscription columns and permanently delete an active subscription`, () => openApp({
+    ...context, width: context.mobile ? 320 : undefined,
+    subscriptions: [
+      { ...trialDue, id: 740, name: 'Zebra', kind: 'paid', cycleMonths: 1, priceMinor: 750, cancelBy: null, firstChargeOn: '2026-10-12' },
+      { ...trialDue, id: 741, name: 'Atlas', kind: 'paid', cycleMonths: 12, priceMinor: 24000, cancelBy: null, firstChargeOn: '2026-10-20' },
+      { ...trialDue, id: 742, name: 'Cedar', cycleMonths: 3, priceMinor: null, cancelBy: null, firstChargeOn: null, trialEndsOn: null },
+    ],
+  }, async ({ page, api, errors }) => {
+    if (context.mobile) {
+      await ui.openMore(page);
+      await ui.more(page).getByRole('button', { name: 'Subscriptions', exact: true }).click();
+    } else await ui.openSection(page, 'Subscriptions');
+
+    const list = ui.overviewCard(page, 'Active subscriptions');
+    await list.waitFor();
+    const orderedNames = () => list.getByRole('listitem').locator('strong').allTextContents();
+    assert.deepEqual(await orderedNames(), ['Zebra', 'Atlas', 'Cedar']);
+
+    async function checkSort(column, key, ascending, descending) {
+      if (context.mobile) {
+        const select = page.getByRole('combobox', { name: 'Sort by' });
+        await select.selectOption(`${key}-ascending`);
+        assert.deepEqual(await orderedNames(), ascending);
+        await select.selectOption(`${key}-descending`);
+      } else {
+        const header = list.getByRole('group', { name: 'Sort subscriptions' }).getByRole('button', { name: new RegExp(`^${column}`) });
+        await header.click();
+        assert.deepEqual(await orderedNames(), ascending);
+        assert.match(await header.textContent(), /ascending/);
+        await header.click();
+        assert.match(await header.textContent(), /descending/);
+      }
+      assert.deepEqual(await orderedNames(), descending);
+    }
+    await checkSort('Subscription', 'name', ['Atlas', 'Cedar', 'Zebra'], ['Zebra', 'Cedar', 'Atlas']);
+    await checkSort('Cycle', 'cycle', ['Zebra', 'Cedar', 'Atlas'], ['Atlas', 'Cedar', 'Zebra']);
+    await checkSort('Price per cycle', 'price', ['Zebra', 'Atlas', 'Cedar'], ['Atlas', 'Zebra', 'Cedar']);
+    await checkSort('Next action', 'action', ['Zebra', 'Atlas', 'Cedar'], ['Atlas', 'Zebra', 'Cedar']);
+    await screenshot(page, `subscriptions-${context.mobile ? 'mobile' : 'desktop'}-sorted`);
+    if (context.mobile) await page.getByRole('combobox', { name: 'Sort by' }).selectOption('');
+    else await list.getByRole('button', { name: /^Next action/ }).click();
+    assert.deepEqual(await orderedNames(), ['Zebra', 'Atlas', 'Cedar']);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+
+    await list.getByRole('button', { name: /^Zebra/ }).click();
+    const detail = ui.dialog(page, 'Zebra');
+    const remove = detail.getByRole('button', { name: 'Delete', exact: true });
+    const confirm = detail.getByRole('button', { name: 'Delete permanently', exact: true });
+    await remove.click();
+    await screenshot(page, `subscriptions-${context.mobile ? 'mobile' : 'desktop'}-delete`);
+    await detail.getByRole('button', { name: 'Back', exact: true }).click();
+    await expectNoWrite(api, 0);
+    await remove.click();
+    api.failNext('DELETE', /^\/api\/subscriptions\/740$/);
+    await confirm.click();
+    await detail.getByRole('alert').filter({ hasText: 'Could not delete this subscription.' }).waitFor();
+    await confirm.click();
+    await detail.waitFor({ state: 'detached' });
+    await list.getByRole('button', { name: /^Zebra/ }).waitFor({ state: 'detached' });
+    assert.deepEqual(await orderedNames(), ['Atlas', 'Cedar']);
+    assert.deepEqual(api.writes.map(({ method, path, failed }) => [method, path, failed]), [
+      ['DELETE', '/api/subscriptions/740', true], ['DELETE', '/api/subscriptions/740', false],
+    ]);
     assert.deepEqual(errors, []);
   }));
 
@@ -994,14 +1085,14 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await ui.goal(page, 'Holiday').filter({ hasText: '0,00 · No target' }).waitFor();
     assert.equal(await ui.goal(page, 'Emergency fund').getAttribute('aria-current'), 'true');
     let detail = ui.goalDetail(page, 'Emergency fund');
-    await detail.getByText('Target 1 000,00 · 2026', { exact: true }).waitFor();
+    await detail.getByText('Target 1 000,00', { exact: true }).waitFor();
     assert.equal(await detail.getByRole('progressbar', { name: 'Progress toward target' }).getAttribute('aria-valuenow'), '25');
     // Remaining, contributions and withdrawals.
     assert.deepEqual(await detail.getByRole('definition').allTextContents(), ['750,00', '300,00', '-50,00']);
     await screenshot(page, `${label.replace(' ', '-')}-savings`);
     await ui.openGoal(page, 'Holiday');
     assert.equal(await ui.goal(page, 'Holiday').getAttribute('aria-current'), 'true');
-    await ui.goalDetail(page, 'Holiday').getByText('No target · 2026', { exact: true }).waitFor();
+    await ui.goalDetail(page, 'Holiday').getByText('No target', { exact: true }).waitFor();
     assert.equal(await ui.goalDetail(page, 'Holiday').getByRole('progressbar').count(), 0);
 
     // F20: add goal; a failed save keeps the dialog and its values.
@@ -1013,11 +1104,11 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await goalDialog.getByRole('textbox', { name: 'Target amount' }).fill('2000');
     api.failNext('POST', /^\/api\/savings$/);
     await goalDialog.getByRole('button', { name: 'Add goal', exact: true }).click();
-    w = await expectWrite(api, w, 'POST', '/api/savings', { year: 2026, name: 'Car', targetValue: 2000 });
+    w = await expectWrite(api, w, 'POST', '/api/savings', { name: 'Car', targetValue: 2000 });
     await goalDialog.getByText('Could not save the goal. Try again.', { exact: true }).waitFor();
     await expectValue(goalDialog.getByRole('textbox', { name: 'Name' }), 'Car');
     await goalDialog.getByRole('button', { name: 'Add goal', exact: true }).click();
-    w = await expectWrite(api, w, 'POST', '/api/savings', { year: 2026, name: 'Car', targetValue: 2000 });
+    w = await expectWrite(api, w, 'POST', '/api/savings', { name: 'Car', targetValue: 2000 });
     await goalDialog.waitFor({ state: 'detached' });
     await ui.goal(page, 'Car').waitFor();
     // F21: edit goal (prefilled), then clear the target.
@@ -1248,11 +1339,22 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
 
   test(`${label}: first-run year dialog (F30, F19)`, () => openApp({ ...context, years: [], section: null, subscriptions: [trialDue] }, async ({ page, api, errors }) => {
     let w = 0;
+    await ui.openSection(page, 'Savings');
+    await page.getByRole('button', { name: /Emergency fund/ }).waitFor();
+    assert.equal(await page.getByRole('button', { name: 'New goal', exact: true }).isEnabled(), true);
+    if (context.mobile) {
+      await ui.openMore(page);
+      await ui.more(page).getByRole('button', { name: 'Subscriptions', exact: true }).click();
+    } else {
+      await ui.openSection(page, 'Subscriptions');
+    }
+    await page.getByText('Film Studio', { exact: true }).waitFor();
+    await ui.openSection(page, 'Incomes');
     const initiate = ui.dialog(page, 'Initiate MOPAY');
-    assert.equal(await initiate.getByRole('button', { name: 'Close dialog' }).count(), 0, 'First-run dialog cannot be dismissed');
     await initiate.getByRole('textbox', { name: 'Year' }).press('Escape');
-    await page.waitForTimeout(250);
-    assert.equal(await initiate.isVisible(), true, 'Escape does not dismiss the first-run dialog');
+    await initiate.waitFor({ state: 'detached' });
+    assert.equal(await ui.currentSection(page), 'Overview');
+    await ui.openSection(page, 'Incomes');
     await screenshot(page, `${label.replace(' ', '-')}-initiate-year`);
     const start = initiate.getByRole('button', { name: 'Start', exact: true });
     await initiate.getByRole('textbox', { name: 'Year' }).fill('203');
@@ -1262,9 +1364,8 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     w = await expectWrite(api, w, 'POST', '/api/years', { year: 2030 });
     await initiate.waitFor({ state: 'detached' });
     assert.equal(await ui.workingYear(page), 'Working year 2030');
-    // A year without values or goals shows the Overview empty state (F19).
-    await page.getByText('Add income or expense values, or create a Savings goal, to build your financial story.', { exact: true }).waitFor();
-    assert.equal(await ui.annualTotals(page).count(), 0);
+    await ui.openSection(page, 'Overview');
+    await ui.overviewCard(page, 'Savings overview').getByText('250,00', { exact: true }).waitFor();
     await ui.overviewCard(page, 'Subscriptions to review').getByRole('button', { name: /Film Studio/ }).waitFor();
     assert.deepEqual(errors, []);
   }));
@@ -1376,9 +1477,9 @@ for (const mobile of [false, true]) {
       await exportDialog.getByRole('button', { name: '2026', exact: true }).click();
       await screenshot(page, `${name}-export`);
       const exportDownload = page.waitForEvent('download');
-      await exportDialog.getByRole('button', { name: 'Export 1', exact: true }).click();
+      await exportDialog.getByRole('button', { name: 'Export', exact: true }).click();
       assert.equal((await exportDownload).suggestedFilename(), 'mopay_export.xlsx');
-      w = await expectWrite(api, w, 'POST', '/api/export', { years: [2026] });
+      w = await expectWrite(api, w, 'POST', '/api/export', { years: [2026], savings: true, subscriptions: true });
       await ui.closeDialog(page).click();
       await exportDialog.waitFor({ state: 'detached' });
       // F32: template download from Settings and from the import dialog
@@ -1392,7 +1493,7 @@ for (const mobile of [false, true]) {
       const templateDownload = page.waitForEvent('download');
       await importDialog.getByRole('button', { name: 'Download template', exact: true }).click();
       assert.equal((await templateDownload).suggestedFilename(), 'mopay_import_template.xlsx');
-      assert.equal(await importDialog.getByRole('button', { name: 'Import', exact: true }).isEnabled(), true);
+      assert.equal(await importDialog.getByRole('button', { name: 'Choose XLSX file', exact: true }).isEnabled(), true);
       await ui.closeDialog(page).click();
       await importDialog.waitFor({ state: 'detached' });
 
@@ -1486,7 +1587,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await screenshot(page, `${name}-encryption-mismatch`);
     // Reset needs confirmation; Cancel returns without a request.
     await mismatch.getByRole('button', { name: 'Reset all data and start fresh', exact: true }).click();
-    await mismatch.getByText('Confirm reset: all years, entries, and savings data will be permanently deleted.', { exact: true }).waitFor();
+    await mismatch.getByText('Confirm reset. All years, entries, savings and subscriptions will be permanently deleted.', { exact: true }).waitFor();
     await mismatch.getByRole('button', { name: 'Cancel', exact: true }).click();
     await expectNoWrite(api, w);
     // A failed reset is shown; success reloads the page (not exercised here).
@@ -1514,9 +1615,9 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await (await ui.showSettingsSection(page, 'Import & export')).getByRole('button', { name: 'Import…', exact: true }).click();
     const dialog = ui.dialog(page, 'Import data');
     const workbook = Buffer.from('synthetic workbook');
-    const chooseFile = async (fileName) => {
+    const chooseFile = async (fileName, change = false) => {
       const chooser = page.waitForEvent('filechooser');
-      await dialog.getByRole('button', { name: 'Import', exact: true }).click();
+      await dialog.getByRole('button', { name: change ? 'Change file' : 'Choose XLSX file', exact: true }).click();
       await (await chooser).setFiles({ name: fileName, mimeType: XLSX, buffer: workbook });
     };
     // A file that is not an XLSX workbook is rejected before anything is uploaded.
@@ -1543,22 +1644,21 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     // The template is validated: new years are imported, existing ones skipped unless marked.
     await chooseFile('mopay_import_template.xlsx');
     w = await expectWrite(api, w, 'POST', '/api/import/validate', { name: 'mopay_import_template.xlsx', data: workbook.toString('base64') });
-    await dialog.getByRole('status').filter({ hasText: 'Template verified. Review the years above.' }).waitFor();
-    await dialog.getByText('2026 1 income, 12 expenses, 2 groups, 0 savings goals', { exact: true }).waitFor();
-    await dialog.getByText('2027 3 incomes, 0 expenses, 0 groups, 1 savings goal', { exact: true }).waitFor();
+    await dialog.getByText('13 entries in file · year exists', { exact: true }).waitFor();
+    await dialog.getByText('3 entries in file · new year', { exact: true }).waitFor();
     await dialog.getByText('Sheet 2027: template example rows will be imported as real data: group "Example name". Delete them if not needed.', { exact: true }).waitFor();
-    const summary = dialog.getByRole('group', { name: 'Import summary', exact: true });
-    const year = (value) => summary.getByRole('button', { name: String(value), exact: true });
-    assert.equal(await year(2026).getAttribute('aria-pressed'), 'false');
-    assert.equal(await year(2027).getAttribute('aria-pressed'), 'true');
-    assert.equal(await year(2027).getAttribute('aria-disabled'), 'true');
-    const confirm = dialog.getByRole('button', { name: 'Confirm import', exact: true });
+    assert.equal(await dialog.getByRole('button', { name: 'Download template', exact: true }).count(), 0);
+    const action = (name) => dialog.getByRole('combobox', { name: `Action for ${name}`, exact: true });
+    assert.equal(await action(2026).inputValue(), 'skip');
+    assert.equal(await action(2027).inputValue(), 'append');
+    await action(2027).selectOption('skip');
+    assert.equal(await action(2027).inputValue(), 'skip');
+    await action(2027).selectOption('append');
+    const confirm = dialog.getByRole('button', { name: 'Import', exact: true });
     assert.equal(await confirm.isEnabled(), true);
-    // Marking an existing year needs the overwrite confirmation.
-    await year(2026).click();
-    assert.equal(await year(2026).getAttribute('aria-pressed'), 'true');
-    assert.equal(await dialog.getByRole('status').count(), 0, 'A changed selection clears the previous message');
-    const agree = dialog.getByRole('checkbox', { name: 'Agree to overwrite: 2026', exact: true });
+    await action(2026).selectOption('replace');
+    const agree = dialog.getByRole('checkbox', { name: 'Confirm replacement', exact: true });
+    await dialog.getByText('Replace ledger data for 2026.', { exact: true }).waitFor();
     assert.equal(await confirm.isEnabled(), false);
     await agree.check();
     assert.equal(await confirm.isEnabled(), true);
@@ -1567,7 +1667,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     // cleared at once before) and keeps the selection and confirmation for the retry.
     api.failNext('POST', /^\/api\/import$/, 423, { ok: false, error: 'IMPORT_IN_PROGRESS', message: 'Another import is currently running. Please wait and try again.' });
     await confirm.click();
-    const request = { name: 'mopay_import_template.xlsx', data: workbook.toString('base64'), overwriteYears: [2026], importYears: [2026, 2027] };
+    const request = { name: 'mopay_import_template.xlsx', data: workbook.toString('base64'), overwriteYears: [2026], importYears: [2026, 2027], collections: { savings: 'skip', subscriptions: 'append' } };
     w = await expectWrite(api, w, 'POST', '/api/import', request);
     const failure = dialog.getByRole('alert').filter({ hasText: 'Another import is currently running. Please wait and try again.' });
     await failure.waitFor();
@@ -1577,9 +1677,35 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     assert.equal(await agree.isChecked(), true);
     await confirm.click();
     w = await expectWrite(api, w, 'POST', '/api/import', request);
-    await dialog.getByRole('status').filter({ hasText: 'Import completed. Imported 2, skipped 0.' }).waitFor();
-    await summary.getByText('Import a template', { exact: true }).waitFor();
-    assert.equal(await dialog.getByRole('button', { name: 'Import', exact: true }).isEnabled(), true);
+    await dialog.getByRole('status').filter({ hasText: 'Imported 2 years, 1 subscription.' }).waitFor();
+    await chooseFile('at-limit.xlsx');
+    w = await expectWrite(api, w, 'POST', '/api/import/validate', { name: 'at-limit.xlsx', data: workbook.toString('base64') });
+    await action('Subscriptions').selectOption('append');
+    await dialog.getByRole('alert').filter({ hasText: 'exceeds the limit of 500' }).waitFor();
+    assert.equal(await confirm.isDisabled(), true);
+    await chooseFile('globals.xlsx', true);
+    const globalRequest = { name: 'globals.xlsx', data: workbook.toString('base64') };
+    w = await expectWrite(api, w, 'POST', '/api/import/validate', globalRequest);
+    assert.equal(await action('Savings').inputValue(), 'skip');
+    assert.equal(await action('Subscriptions').inputValue(), 'skip');
+    assert.equal(await confirm.isDisabled(), true);
+    await action('Savings').selectOption('append');
+    await dialog.getByText('3 goals after import', { exact: true }).waitFor();
+    await action('Subscriptions').selectOption('replace');
+    await dialog.getByText('Replace 4 existing subscriptions with 1 from the file.', { exact: true }).waitFor();
+    assert.equal(await confirm.isDisabled(), true);
+    await agree.check();
+    await action('Savings').selectOption('skip');
+    assert.equal(await agree.isChecked(), false);
+    await action('Savings').selectOption('append');
+    await agree.check();
+    await screenshot(page, `${name}-import-mixed`);
+    await confirm.click();
+    await expectWrite(api, w, 'POST', '/api/import', {
+      ...globalRequest, overwriteYears: [], importYears: [],
+      collections: { savings: 'append', subscriptions: 'replace' },
+    });
+    await dialog.getByRole('status').filter({ hasText: 'Imported 1 savings goal, 1 subscription.' }).waitFor();
     await ui.closeDialog(page).click();
     await dialog.waitFor({ state: 'detached' });
     // The refreshed year list offers the imported year.

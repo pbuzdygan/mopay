@@ -17,7 +17,7 @@ const backend = path.resolve(import.meta.dirname, '..');
 const key = randomBytes(32).toString('base64');
 process.env.APP_ENC_KEY = key;
 const { seedDemo } = await import('../demoSeed.js');
-const { decryptToNumber } = await import('../encryption.js');
+const { decryptToNumber, encryptNumber } = await import('../encryption.js');
 const { subscriptionToday } = await import('../subscriptions.js');
 const normalPin = '87654321';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -125,7 +125,8 @@ test('demo lifecycle preserves normal data and PIN; API writes default to denied
       .map(([, method, route]) => [method.toUpperCase(), route.replace(/:[a-zA-Z]+/g, '1')])
       .filter(([, route]) => !['/api/pin/verify', '/api/pin/logout', '/api/export'].includes(route));
     const seeded = snapshot(config.demoFile);
-    routes.push(['POST', '/api/subscriptions'], ['PATCH', '/api/subscriptions/1'], ['POST', '/api/subscriptions/1/archive']);
+    routes.push(['POST', '/api/subscriptions'], ['PATCH', '/api/subscriptions/1'], ['POST', '/api/subscriptions/1/archive'],
+      ['DELETE', '/api/subscriptions/1']);
     for (const [method, route] of routes) {
       const response = await fetch(app.origin + route, { method, headers: demoHeaders, body: '{}' });
       assert.equal(response.status, 403, `${method} ${route}`);
@@ -171,7 +172,7 @@ test('seed retries are atomic, freeze the generation clock and reject key mismat
     completeStartup(config, state);
     assert.deepEqual(db.prepare('SELECT year FROM years ORDER BY year').all().map(r => r.year), [2025, 2026]);
     assert.equal(db.prepare('SELECT COUNT(*) n FROM entry_groups').get().n, 20);
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM savings_goals').get().n, 8);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM savings_goals').get().n, 4);
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
     const entry = db.prepare('SELECT e.Jan,e.Nov FROM entries e JOIN years y ON y.id=e.year_id WHERE y.year=2026 LIMIT 1').get();
     assert.ok(entry.Jan.startsWith('enc:')); assert.ok(decryptToNumber(entry.Jan) > 0); assert.equal(decryptToNumber(entry.Nov), 0);
@@ -268,4 +269,38 @@ test('key mismatch reset requires a session and confirmation and revokes existin
     if (app) await app.stop();
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('startup upgrades an existing yearly Savings database and a restart retains the migrated goals', async () => {
+  const { root, config } = await fixture();
+  await prepare(root);
+  let app;
+  try {
+    const schema = await fs.readFile(path.join(root, 'schema.sql'), 'utf8');
+    const db = new Database(config.normalFile);
+    try {
+      db.pragma('foreign_keys = ON');
+      db.exec(schema.replace(
+        'CREATE TABLE IF NOT EXISTS savings_goals (',
+        'CREATE TABLE IF NOT EXISTS savings_goals (year_id INTEGER NOT NULL REFERENCES years(id),',
+      ));
+      db.exec('INSERT INTO years(id, year) VALUES (10, 2025), (11, 2026)');
+      const addGoal = db.prepare('INSERT INTO savings_goals(id, year_id, name, target_value) VALUES (?, ?, ?, ?)');
+      addGoal.run(4, 10, 'Synthetic goal', null);
+      addGoal.run(8, 11, 'Synthetic goal', encryptNumber(250));
+      db.prepare('INSERT INTO savings_items(id, goal_id, name, value) VALUES (?, ?, ?, ?)').run(17, 8, 'Synthetic withdrawal', encryptNumber(-25));
+    } finally { db.close(); }
+
+    for (let startup = 0; startup < 2; startup += 1) {
+      app = await start(root, 'false');
+      const session = await login(app, normalPin);
+      const response = await fetch(app.origin + '/api/savings', { headers: { 'X-Mopay-Session': session.sessionToken } });
+      assert.equal(response.status, 200);
+      const { goals } = await response.json();
+      assert.deepEqual(goals.map(({ id, targetValue, items }) => [id, targetValue, items.map(item => [item.id, item.value])]),
+        [[4, null, []], [8, 250, [[17, -25]]]]);
+      await app.stop();
+      app = null;
+    }
+  } finally { if (app) await app.stop(); await fs.rm(root, { recursive: true, force: true }); }
 });

@@ -78,7 +78,7 @@ export function MobileTopBar() {
   return (
     <div className="mtop">
       <h1 className="mtop-title">
-        {title} {!settingsOpen && !subscriptions && year && <span>{year}</span>}
+        {title} {!settingsOpen && !subscriptions && tab !== 'savings' && year && <span>{year}</span>}
       </h1>
       <div className="mtop-actions">
         {searchable && (
@@ -90,7 +90,7 @@ export function MobileTopBar() {
           <Menu label="Actions" ariaLabel="Actions" icon="dots" iconOnly caret={false} variant="ghost" items={actions} />
         ))}
         {!settingsOpen && tab === 'savings' && !demo && (
-          <IconButton icon="target-arrow" label="New goal" tooltip={false} disabled={!year} onClick={() => openGoalModal()} />
+          <IconButton icon="target-arrow" label="New goal" tooltip={false} onClick={() => openGoalModal()} />
         )}
         {subscriptions && <SubscriptionViewSwitch compact />}
         {subscriptions && !demo && (
