@@ -67,7 +67,7 @@ test('real demo dataset renders desktop/mobile Expenses, Incomes, Savings and Re
       await data.getByRole('button', { name: 'Export…', exact: true }).click();
       await ui.dialog(page, 'Export data').getByRole('button', { name: /^\d{4}$/ }).first().click();
       const download = page.waitForEvent('download');
-      await page.getByRole('button', { name: /^Export \d/ }).click();
+      await page.getByRole('button', { name: 'Export', exact: true }).click();
       assert.equal((await download).suggestedFilename(), 'mopay_export.xlsx');
       assert.deepEqual(errors, []);
       await page.close();

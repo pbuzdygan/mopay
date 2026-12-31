@@ -11,6 +11,7 @@
 - ✅ Backend API (Node.js)
 - ✅ PWA – works offline and behaves like a native app
 - ✅ Manage multiple years, entries, entry groups and savings goals, with a yearly overview
+- ✅ Track [subscriptions and trial deadlines](docs/SUBSCRIPTIONS.md) with a searchable list and monthly calendar
 - ✅ Responsive layout: sidebar and inspector on desktop, month list and bottom tabs on phones
 - ✅ Designed for self-hosting (Docker, docker-compose, reverse proxy friendly)
 - ✅ Secured with encryption key
@@ -67,14 +68,14 @@
 - Add, edit, reorder, group, and delete **income and expense entries**
 - **Overview** of the year: income, expenses and net result compared with the previous year, month by month, where money went, savings and predictability
 - **Inspector** next to the Expenses/Incomes grid: edit a month's value, the entry's name, group and comment, and its tag without leaving the table
-- Track **savings goals** and progress
+- Track **savings goals** and progress across years
 - **Entry groups** for better table organization in incomes and expenses
 - **PIN guard** built-in with backend API session protection via `X-Mopay-Session`
 - **Offline** mode (PWA, asset caching)
 - **Data encryption** - your incomes and expeneses values are secured with encryption key
 - **Tagging** on board - tag element with color and comment
 - :fire:**Import feature**  use new function for **faster data input** or financial data **migration collected in excel sheets**. Import flow with template download, validation, year overwrite confirmation, and progress/status feedback.
-- **Import scope** includes entries, groups, month tags, savings goals, and savings items
+- **XLSX import and export** cover yearly ledgers and separate Savings and Subscriptions worksheets
 - **Release info** in settings with update check against GitHub Releases
 - **Demo mode** - check how Mopay works with sample data [Demo data configuration](docs/CONFIGURATION.md#demo-mode)
 
@@ -148,7 +149,7 @@ Accepted formats:
 
 ## Import notes
 
-Download the Mopay template and keep its name `mopay_import_template.xlsx`. See [Import and export](docs/IMPORT_EXPORT.md) for the supported data, overwrite behavior and limits.
+Download the Mopay template or import a current Mopay export. See [Import and export](docs/IMPORT_EXPORT.md) for the supported data, overwrite behavior and limits.
 
 ## Release check
 

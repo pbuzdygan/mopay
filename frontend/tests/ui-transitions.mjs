@@ -21,6 +21,7 @@ async function fixture(route) {
       '/api/entries': { entries: [{ id: income ? 2 : 1, name: income ? 'Test salary' : 'Test groceries', groupId: 10, sort_index: 0, Jan: 100, comment: 'Synthetic fixture' }] },
       '/api/entry-groups': { groups: [{ id: 10, name: 'Test group', sortIndex: 0 }] },
       '/api/tags': { tags: [] },
+      '/api/subscriptions': { subscriptions: [], events: [], today: '2026-10-09', month: '2026-10' },
       '/api/savings': { goals: [{ id: 200, name: 'Synthetic savings', targetValue: 1000, sortIndex: 1, items: [{ id: 201, name: 'Synthetic contribution', value: 100, sortIndex: 1 }] }] },
     };
     assert.ok(url.pathname in responses, `Unexpected API call: ${url.pathname}`);

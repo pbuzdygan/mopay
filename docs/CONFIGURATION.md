@@ -32,7 +32,7 @@ A Compose `.env` file alone does not pass variables into the container: use an e
 
 Demo uses `/data/mopay.demo.sqlite`, separate from the normal `/data/mopay.sqlite`. Custom `DB_FILE=/data/finanse.sqlite` produces `/data/finanse.demo.sqlite`; `.db` is preserved similarly, and other filenames receive `.demo.sqlite`. `DB_FILE` always names the normal database, even while demo is enabled. Keep the enclosing directory in persistent storage. A small companion `mopay.demo.state.json` tracks activation; SQLite can also create demo `-wal`/`-shm` files. Do not point `DB_FILE` at the demo database.
 
-On the first demo startup, Mopay generates Expenses, Incomes and Savings for the current and previous year, with groups, monthly values, comments, tags and savings contributions. These years stay fixed across subsequent demo restarts, including New Year. No real records are copied. Repeated starts with `true` reuse the same generation without duplicating examples.
+On the first demo startup, Mopay generates Expenses and Incomes for the current and previous year, with groups, monthly values, comments and tags. It also creates a shared set of Savings goals and contributions. These years stay fixed across subsequent demo restarts, including New Year. No real records are copied. Repeated starts with `true` reuse the same generation without duplicating examples.
 
 The public **demo PIN is `1234`**, shown on the login screen and in a demo startup message. It is only a public access code for sample data. `APP_PIN` is ignored in demo and remains required in normal mode. `APP_ENC_KEY` is required in both modes: keep your existing key when switching modes; a demo key mismatch stops startup instead of clearing data.
 

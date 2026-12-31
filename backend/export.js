@@ -2,11 +2,11 @@ import ExcelJS from 'exceljs';
 import db from './db.js';
 import { decryptToNumber } from './encryption.js';
 
+import { serializeSubscription } from './subscriptions.js';
+import { GLOBAL_SHEETS, globalSheetTitle, ledgerExportTitle, NOTE_ONLY_TAG_FILL } from './workbookFormat.js';
+
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const CURRENCY_FORMAT = '#,##0.00';
-const TABLES_PER_ROW = 4;
-const SAVINGS_DATA_COLUMNS = 2;
-const SAVINGS_GAP = 1;
 
 const palette = {
   accent: '6667AB',
@@ -14,7 +14,6 @@ const palette = {
   surface: 'FFFFFF',
   surfaceAlt: 'F7F8FB',
   subtle: 'ECEFFC',
-  total: 'E3E4F6',
   border: 'D8DAF0',
   text: '1C1C28',
   textMuted: '5A5B6A',
@@ -37,7 +36,6 @@ const fills = {
   accent: { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(palette.accent) } },
   header: { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(palette.subtle) } },
   body: { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(palette.surface) } },
-  total: { type: 'pattern', pattern: 'solid', fgColor: { argb: toArgb(palette.total) } },
 };
 
 const TAG_COLOR_MAP = {
@@ -58,26 +56,10 @@ function applyAccentFillAndWhiteText(row) {
   });
 }
 
-function applyAccentFillAndWhiteTextToCell(cell) {
-  cell.fill = fills.accent;
-  cell.font = {
-    ...(cell.font ?? {}),
-    bold: true,
-    color: { argb: toArgb(palette.textOnAccent) },
-  };
-}
+function styleTableRow(row, variant = 'body', textColumns = [1], includeEmpty = false) {
+  const fill = variant === 'body' ? fills.body : fills.header;
 
-function styleTableRow(row, variant = 'body', textColumns = [1]) {
-  const fill =
-    variant === 'header'
-      ? fills.header
-      : variant === 'group'
-      ? fills.header
-      : variant === 'total'
-      ? fills.total
-      : fills.body;
-
-  row.eachCell((cell, colNumber) => {
+  row.eachCell({ includeEmpty }, (cell, colNumber) => {
     cell.fill = fill;
     cell.border = buildBorder();
     const isTextColumn = textColumns.includes(colNumber);
@@ -108,9 +90,11 @@ function styleSectionTitle(sheet, rowIndex, text) {
 }
 
 function renderEntriesSection(sheet, year, type, startRow) {
-  styleSectionTitle(sheet, startRow, type === 'income' ? 'Incomes' : 'Expenses');
-  const headerRow = sheet.addRow(['Name', ...MONTHS, 'Sum', 'Avg', 'Comment']);
-  const commentColumnIndex = 1 + MONTHS.length + 3;
+  const sectionRow = sheet.getRow(startRow);
+  sectionRow.getCell(1).value = type === 'income' ? 'Incomes' : 'Expenses';
+  styleTableRow(sectionRow, 'group');
+  const headerRow = sheet.addRow(['Name', ...MONTHS, 'Comment']);
+  const commentColumnIndex = 1 + MONTHS.length + 1;
   styleTableRow(headerRow, 'header', [1, commentColumnIndex]);
   applyAccentFillAndWhiteText(headerRow);
 
@@ -153,7 +137,6 @@ function renderEntriesSection(sheet, year, type, startRow) {
     tagsByEntry.get(tag.entryId)[tag.month] = { color: tag.color, text: tag.text?.trim() };
   }
 
-  const monthlyTotals = new Array(MONTHS.length).fill(0);
   const rowsByGroup = new Map();
   for (const entry of rows) {
     const key = entry.groupId ?? null;
@@ -161,26 +144,17 @@ function renderEntriesSection(sheet, year, type, startRow) {
     rowsByGroup.get(key).push(entry);
   }
 
-  const renderGroupRow = (label) => {
-    const empty = new Array(MONTHS.length).fill('');
-    const groupRow = sheet.addRow([`Group: ${label}`, ...empty, '', '', '']);
+  const renderGroupRow = (label = '') => {
+    const groupRow = sheet.addRow([label ? `Group: ${label}` : 'Group:']);
     styleTableRow(groupRow, 'group', [1, commentColumnIndex]);
   };
 
   const renderEntry = (entry) => {
     const values = MONTHS.map((month) => {
       const raw = month === 'Dec' ? entry.Decm : entry[month];
-      if (raw === null || raw === undefined) return null;
-      return decryptToNumber(raw);
+      return raw == null ? '-' : decryptToNumber(raw);
     });
-    values.forEach((value, idx) => {
-      if (value !== null) monthlyTotals[idx] += value;
-    });
-    const numericValues = values.filter((value) => value !== null);
-    const sum = numericValues.reduce((acc, val) => acc + val, 0);
-    const avg = numericValues.length ? sum / numericValues.length : 0;
-    const displayValues = values.map((value) => (value === null ? '-' : value));
-    const dataRow = sheet.addRow([entry.name, ...displayValues, sum, avg, entry.comment ?? '']);
+    const dataRow = sheet.addRow([entry.name, ...values, entry.comment ?? '']);
     styleTableRow(dataRow, 'body', [1, commentColumnIndex]);
 
     const entryTags = tagsByEntry.get(entry.id);
@@ -188,7 +162,7 @@ function renderEntriesSection(sheet, year, type, startRow) {
       MONTHS.forEach((month, monthIdx) => {
         const tag = entryTags[month];
         if (!tag) return;
-        const colorHex = TAG_COLOR_MAP[tag.color];
+        const colorHex = tag.color === 'none' ? NOTE_ONLY_TAG_FILL : TAG_COLOR_MAP[tag.color];
         const cellIndex = 2 + monthIdx;
         const cell = dataRow.getCell(cellIndex);
         if (tag.text) {
@@ -216,16 +190,10 @@ function renderEntriesSection(sheet, year, type, startRow) {
     }
     const ungroupedEntries = rowsByGroup.get(null) ?? [];
     if (ungroupedEntries.length) {
-      renderGroupRow('Ungrouped');
+      renderGroupRow();
       for (const entry of ungroupedEntries) renderEntry(entry);
     }
   }
-
-  const totalSum = monthlyTotals.reduce((acc, val) => acc + val, 0);
-  const totalAvg = monthlyTotals.length ? totalSum / monthlyTotals.length : 0;
-  const totalRow = sheet.addRow(['Total', ...monthlyTotals, totalSum, totalAvg, '']);
-  styleTableRow(totalRow, 'total', [1, commentColumnIndex]);
-  applyAccentFillAndWhiteText(totalRow);
 
   const spacer = sheet.addRow([]);
   return spacer.number + 1;
@@ -238,20 +206,20 @@ function renderTemplateEntriesSection(sheet, type, startRow) {
   styleTableRow(headerRow, 'header', [1, commentColumnIndex]);
   applyAccentFillAndWhiteText(headerRow);
 
-  const values = MONTHS.map(() => 0);
+  const emptyAmounts = MONTHS.map(() => null);
   const exampleName = type === 'income' ? 'Example Income' : 'Example Expense';
   const exampleUngroupedName = type === 'income' ? 'Example Ungrouped Income' : 'Example Ungrouped Expense';
 
   const blanks = MONTHS.map(() => '');
   const groupRow = sheet.addRow(['Group: Example name', ...blanks, '']);
   styleTableRow(groupRow, 'group', [1, commentColumnIndex]);
-  const dataRow = sheet.addRow([exampleName, ...values, '']);
-  styleTableRow(dataRow, 'body', [1, commentColumnIndex]);
+  const dataRow = sheet.addRow([exampleName, ...emptyAmounts, '']);
+  styleTableRow(dataRow, 'body', [1, commentColumnIndex], true);
 
   const ungroupedRow = sheet.addRow(['Group: Ungrouped', ...blanks, '']);
   styleTableRow(ungroupedRow, 'group', [1, commentColumnIndex]);
-  const dataRow2 = sheet.addRow([exampleUngroupedName, ...values, '']);
-  styleTableRow(dataRow2, 'body', [1, commentColumnIndex]);
+  const dataRow2 = sheet.addRow([exampleUngroupedName, ...emptyAmounts, '']);
+  styleTableRow(dataRow2, 'body', [1, commentColumnIndex], true);
 
   const sectionLabel = type === 'income' ? 'Incomes' : 'Expenses';
   const endRow = sheet.addRow([`End of ${sectionLabel}`, ...blanks, '']);
@@ -262,180 +230,60 @@ function renderTemplateEntriesSection(sheet, type, startRow) {
   return spacer.number + 1;
 }
 
-function styleSavingsRow(sheet, rowIndex, startCol, endCol, variant = 'body') {
-  const fill =
-    variant === 'title'
-      ? fills.accent
-      : variant === 'header'
-      ? fills.header
-      : variant === 'total'
-      ? fills.total
-      : fills.body;
-
-  if (variant === 'title') {
-    const cell = sheet.getCell(rowIndex, startCol);
-    cell.border = buildBorder();
-    cell.fill = fill;
-    cell.font = {
-      bold: true,
-      color: { argb: toArgb(palette.textOnAccent) },
-    };
-    cell.alignment = { vertical: 'middle', horizontal: 'center' };
-    return;
-  }
-
-  for (let col = startCol; col <= endCol; col++) {
-    const cell = sheet.getCell(rowIndex, col);
-    cell.border = buildBorder();
-    cell.fill = fill;
-    let fontColor = palette.text;
-    let bold = variant !== 'body';
-    let horizontal = col === startCol ? 'left' : 'right';
-    if (variant === 'title') {
-      fontColor = palette.textOnAccent;
-      horizontal = 'center';
-      bold = true;
-    }
-    cell.font = {
-      bold,
-      color: { argb: toArgb(fontColor) },
-    };
-    cell.alignment = { vertical: 'middle', horizontal };
-    if (typeof cell.value === 'number' && col === endCol) {
-      cell.numFmt = CURRENCY_FORMAT;
-    }
-  }
+function addGlobalSheet(workbook, definition, rows) {
+  const { name, headers, instructions } = definition;
+  const sheet = workbook.addWorksheet(name);
+  sheet.columns = headers.map(header => ({ width: Math.max(19, header.length + 4) }));
+  styleSectionTitle(sheet, 1, globalSheetTitle(name));
+  sheet.mergeCells(2, 1, 2, headers.length);
+  sheet.getCell(2, 1).value = instructions;
+  const header = sheet.addRow(headers);
+  styleTableRow(header, 'header');
+  applyAccentFillAndWhiteText(header);
+  const textColumns = name === GLOBAL_SHEETS.savings.name ? [1, 2, 3, 5] : [1, 2, 3, 4, 6, 7, 8, 9, 10, 11];
+  for (const values of rows) styleTableRow(sheet.addRow(values), 'body', textColumns);
 }
 
-function renderGoalTable(sheet, goal, items, startRow, startCol, options = {}) {
-  const endCol = startCol + SAVINGS_DATA_COLUMNS - 1;
-  const includeTotal = options.includeTotal !== false;
-  const totalValue = items.reduce((sum, item) => sum + decryptToNumber(item.value), 0);
-
-  sheet.mergeCells(startRow, startCol, startRow, endCol);
-  sheet.getCell(startRow, startCol).value = goal.name;
-  styleSavingsRow(sheet, startRow, startCol, endCol, 'title');
-
-  let row = startRow + 1;
-  sheet.getCell(row, startCol).value = 'Target';
-  sheet.getCell(row, startCol + 1).value =
-    goal.targetValue === null || goal.targetValue === undefined ? null : decryptToNumber(goal.targetValue);
-  if (goal.targetValue === null || goal.targetValue === undefined) {
-    sheet.getCell(row, startCol + 1).value = '—';
-  }
-  styleSavingsRow(sheet, row, startCol, endCol, 'header');
-
-  row += 1;
-  sheet.getCell(row, startCol).value = 'Name';
-  sheet.getCell(row, startCol + 1).value = 'Value';
-  styleSavingsRow(sheet, row, startCol, endCol, 'header');
-
-  if (items.length === 0) {
-    row += 1;
-    sheet.getCell(row, startCol).value = '—';
-    sheet.getCell(row, startCol + 1).value = 0;
-    styleSavingsRow(sheet, row, startCol, endCol, 'body');
-  } else {
-    for (const item of items) {
-      row += 1;
-      sheet.getCell(row, startCol).value = item.name || '';
-      sheet.getCell(row, startCol + 1).value = decryptToNumber(item.value);
-      styleSavingsRow(sheet, row, startCol, endCol, 'body');
-    }
-  }
-
-  if (includeTotal) {
-    row += 1;
-    sheet.getCell(row, startCol).value = 'Total';
-    sheet.getCell(row, startCol + 1).value = totalValue;
-    styleSavingsRow(sheet, row, startCol, endCol, 'total');
-  }
-
-  return row - startRow + 1;
-}
-
-function renderSavingsSection(sheet, yearId, startRow) {
-  styleSectionTitle(sheet, startRow, 'Savings');
-  const goals = db
-    .prepare(
-      `SELECT id, name, target_value AS targetValue
-       FROM savings_goals
-       WHERE year_id=?
-       ORDER BY sort_index, id`
-    )
-    .all(yearId);
-
-  if (goals.length === 0) {
-    const infoRow = sheet.addRow(['No savings goals recorded for this year.']);
-    sheet.mergeCells(infoRow.number, 1, infoRow.number, 4);
-    styleTableRow(infoRow, 'body');
-    const spacer = sheet.addRow([]);
-    return spacer.number + 1;
-  }
-
-  const goalIds = goals.map((g) => g.id);
-  const items = goalIds.length
-    ? db
-        .prepare(
-          `SELECT goal_id AS goalId, name, value
-           FROM savings_items
-           WHERE goal_id IN (${goalIds.map(() => '?').join(',')})
-           ORDER BY sort_index, id`
-        )
-        .all(...goalIds)
-    : [];
+function savingsRows() {
+  const goals = db.prepare('SELECT * FROM savings_goals ORDER BY sort_index, id').all();
+  const items = db.prepare('SELECT * FROM savings_items ORDER BY sort_index, id').all();
   const itemsByGoal = new Map();
   for (const item of items) {
-    if (!itemsByGoal.has(item.goalId)) itemsByGoal.set(item.goalId, []);
-    itemsByGoal.get(item.goalId).push(item);
+    if (!itemsByGoal.has(item.goal_id)) itemsByGoal.set(item.goal_id, []);
+    itemsByGoal.get(item.goal_id).push(item);
   }
-
-  let currentRow = startRow + 2;
-  let maxHeightInGroup = 0;
-
-  goals.forEach((goal, index) => {
-    const columnIndex = index % TABLES_PER_ROW;
-    if (columnIndex === 0 && index !== 0) {
-      currentRow += maxHeightInGroup + 2;
-      maxHeightInGroup = 0;
-    }
-    const startCol = 1 + columnIndex * (SAVINGS_DATA_COLUMNS + SAVINGS_GAP);
-    const height = renderGoalTable(sheet, goal, itemsByGoal.get(goal.id) ?? [], currentRow, startCol);
-    if (height > maxHeightInGroup) maxHeightInGroup = height;
+  return goals.flatMap((goal, index) => {
+    const key = String(index + 1);
+    const target = goal.target_value == null ? null : decryptToNumber(goal.target_value);
+    return [
+      ['Goal', key, goal.name, target],
+      ...(itemsByGoal.get(goal.id) ?? []).map(item =>
+        ['Item', key, null, null, item.name, decryptToNumber(item.value)]
+      ),
+    ];
   });
-
-  const spacer = sheet.addRow([]);
-  return spacer.number + 1;
 }
 
-function renderTemplateSavingsSection(sheet, startRow) {
-  styleSectionTitle(sheet, startRow, 'Savings');
-  const goal = { name: 'Example name', targetValue: 0 };
-  const items = [{ name: 'Example', value: 0 }];
-  const currentRow = startRow + 2;
-  const height = renderGoalTable(sheet, goal, items, currentRow, 1, { includeTotal: false });
-
-  const marker = sheet.addRow(['End of Savings', '', '', '']);
-  styleTableRow(marker, 'body', [1]);
-  applyAccentFillAndWhiteTextToCell(marker.getCell(1));
-  applyAccentFillAndWhiteTextToCell(marker.getCell(2));
-
-  const spacer = sheet.addRow([]);
-  return spacer.number + 1;
+function subscriptionRows() {
+  return db.prepare('SELECT * FROM subscriptions ORDER BY id').all().map(row => {
+    const item = serializeSubscription(row);
+    return [item.name, item.kind, item.cycleMonths, item.startOn,
+      item.priceMinor === null ? null : item.priceMinor / 100, item.firstChargeOn,
+      item.cancelBy, item.trialEndsOn, item.manageUrl, item.notes, item.cancelledOn];
+  });
 }
 
-export async function exportYearsToWorkbook(years) {
+export const exportYearsToWorkbook = db.transaction((years, { savings = true, subscriptions = true } = {}) => {
   const workbook = new ExcelJS.Workbook();
   const yearLookup = db.prepare('SELECT id FROM years WHERE year=?');
 
   for (const year of years) {
-    const yearRow = yearLookup.get(year);
-    if (!yearRow) continue;
+    if (!yearLookup.get(year)) continue;
 
     const sheet = workbook.addWorksheet(String(year));
     sheet.mergeCells(1, 1, 1, 8);
     const headCell = sheet.getCell(1, 1);
-    headCell.value = `Mopay Export ${year}`;
+    headCell.value = ledgerExportTitle(year);
     headCell.font = {
       bold: true,
       size: 16,
@@ -445,22 +293,21 @@ export async function exportYearsToWorkbook(years) {
     headCell.fill = fills.accent;
     headCell.border = buildBorder();
 
-    let rowPointer = 3;
-    rowPointer = renderEntriesSection(sheet, year, 'income', rowPointer);
-    rowPointer = renderEntriesSection(sheet, year, 'expense', rowPointer);
-    rowPointer = renderSavingsSection(sheet, yearRow.id, rowPointer);
+    const expenseStart = renderEntriesSection(sheet, year, 'income', 3);
+    renderEntriesSection(sheet, year, 'expense', expenseStart);
 
     sheet.columns = [
       { key: 'name', width: 24 },
       ...Array.from({ length: 12 }, () => ({ width: 10 })),
-      { key: 'sum', width: 12 },
-      { key: 'avg', width: 12 },
       { key: 'comment', width: 28 },
     ];
   }
 
+  if (savings) addGlobalSheet(workbook, GLOBAL_SHEETS.savings, savingsRows());
+  if (subscriptions) addGlobalSheet(workbook, GLOBAL_SHEETS.subscriptions, subscriptionRows());
+
   return workbook;
-}
+});
 
 export async function exportImportTemplateWorkbook() {
   const workbook = new ExcelJS.Workbook();
@@ -477,16 +324,16 @@ export async function exportImportTemplateWorkbook() {
   headCell.fill = fills.accent;
   headCell.border = buildBorder();
 
-  let rowPointer = 3;
-  rowPointer = renderTemplateEntriesSection(sheet, 'income', rowPointer);
-  rowPointer = renderTemplateEntriesSection(sheet, 'expense', rowPointer);
-  rowPointer = renderTemplateSavingsSection(sheet, rowPointer);
+  const expenseStart = renderTemplateEntriesSection(sheet, 'income', 3);
+  renderTemplateEntriesSection(sheet, 'expense', expenseStart);
 
   sheet.columns = [
     { key: 'name', width: 24 },
     ...Array.from({ length: 12 }, () => ({ width: 10 })),
     { key: 'comment', width: 28 },
   ];
+
+  for (const definition of Object.values(GLOBAL_SHEETS)) addGlobalSheet(workbook, definition, []);
 
   return workbook;
 }

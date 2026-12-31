@@ -50,7 +50,7 @@ export function EncryptionKeyMismatchModal() {
         {confirming && (
           <Callout tone="danger" title="Delete everything?">
             <label>PIN <input type="password" inputMode="numeric" autoComplete="off" maxLength={8} value={pin} onChange={(event) => setPin(event.target.value)} disabled={loading} /></label>
-            <p>Confirm reset: all years, entries, and savings data will be permanently deleted.</p>
+            <p>Confirm reset. All years, entries, savings and subscriptions will be permanently deleted.</p>
           </Callout>
         )}
       </div>

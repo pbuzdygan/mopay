@@ -132,9 +132,48 @@
 .overview-month.is-empty { border-style: dashed; background: transparent; }
 .overview-month.is-empty .overview-month-net { font-size: var(--fs-caption); font-weight: var(--fw-medium); color: var(--text-3); }
 
-/* Where money went beside savings and predictability */
-.overview-cols { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: var(--sp-20); align-items: start; }
-.overview-side { display: flex; flex-direction: column; gap: var(--sp-20); min-width: 0; }
+/* The subscription card leads the side column and precedes spending when stacked. */
+.overview-cols, .overview-fallback { display: grid; gap: var(--sp-20); align-items: start; }
+.overview-cols, .overview-fallback:has(.overview-subscription-alerts) { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); }
+.overview-side { grid-area: 1 / 2; display: flex; flex-direction: column; gap: var(--sp-12); min-width: 0; }
+.overview-spending { grid-area: 1 / 1; }
+.overview-fallback > .overview-subscription-alerts { grid-area: 1 / 2; }
+.overview-fallback > .overview-state { grid-area: 1 / 1; }
+
+.overview .overview-subscription-alerts, .overview .overview-predictability { padding: 0; }
+.overview-subscription-header {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--sp-4) var(--sp-8); padding: var(--sp-8) var(--sp-12);
+}
+.overview-subscription-header h2 {
+  display: flex; align-items: center; gap: var(--sp-8); margin: 0;
+  font-size: var(--fs-body); font-weight: var(--fw-semibold);
+}
+.overview-subscription-header h2 .ui-icon { color: var(--warning); }
+.overview-subscription-list { list-style: none; margin: 0; padding: 0; }
+.overview-subscription-row {
+  display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 16px;
+  align-items: center; gap: var(--sp-8); width: 100%; min-height: 48px;
+  padding: var(--sp-4) var(--sp-12); border: 0; border-top: 1px solid var(--border);
+  color: inherit; background: none; font: inherit; text-align: left;
+}
+.overview-subscription-row:hover, .overview-predictability summary:hover { background: var(--surface-2); }
+.overview-subscription-row:focus-visible, .overview-predictability summary:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.overview-subscription-row > span { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.overview-subscription-row small { color: var(--text-2); font-size: var(--fs-caption); }
+.overview-subscription-row .is-overdue { color: var(--danger); }
+.overview-subscription-row .is-due { color: var(--warning); }
+.overview-subscription-cost { text-align: right; font-variant-numeric: tabular-nums; }
+.overview-subscription-row .overview-subscription-chevron { grid-column: 3; color: var(--text-3); }
+.overview-predictability summary {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--sp-8);
+  min-height: 44px; padding: var(--sp-8) var(--sp-12); border-radius: var(--r-lg);
+  font-weight: var(--fw-semibold); list-style: none; cursor: pointer;
+}
+.overview-predictability summary::-webkit-details-marker { display: none; }
+.overview-predictability details[open] summary .ui-icon { transform: rotate(180deg); }
+.overview-predictability-body { padding: 0 var(--sp-12) var(--sp-12); }
+.overview-predictability-body > .overview-caption { margin-bottom: var(--sp-8); }
 
 .overview-bars { margin: 0; padding: 0; list-style: none; }
 .overview-bar {
@@ -210,7 +249,12 @@
   .overview-months { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
 @container overview (max-width: 899px) {
-  .overview-cols { grid-template-columns: minmax(0, 1fr); }
+  .overview-cols, .overview-fallback:has(.overview-subscription-alerts) { grid-template-columns: minmax(0, 1fr); }
+  .overview-side { display: contents; }
+  .overview-spending, .overview-fallback > :is(.overview-subscription-alerts,.overview-state) { grid-area: auto; }
+  .overview-spending { order: 1; }
+  .overview-side > :not(.overview-subscription-alerts) { order: 2; }
+  .overview-subscription-header .overview-link { min-height: 44px; }
   .overview-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-kpi:nth-child(3) { border-left: 0; }
   .overview-kpi:nth-child(n + 3) { border-top: 1px solid var(--border); }

@@ -18,6 +18,8 @@ import { runGroupsMigration } from './groupsMigration.js';
 import { initializePin, verifyPinValue } from './pin.js';
 import { createSessionAuth } from './auth.js';
 import { createPinAttemptGuard, createSecurityAudit } from './security.js';
+import { prepareSubscriptionInsert, subscriptionsRouter } from './subscriptions.js';
+import { MAX_SUBSCRIPTIONS } from './subscriptionInput.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -153,23 +155,6 @@ const runOrphanCleanup = () => {
     ).run();
   }
 
-  const orphanGoalCount = Number(
-    db
-      .prepare(
-        `SELECT COUNT(*) AS cnt
-         FROM savings_goals g
-         LEFT JOIN years y ON y.id = g.year_id
-         WHERE y.id IS NULL`
-      )
-      .get()?.cnt ?? 0
-  );
-  if (orphanGoalCount > 0) {
-    db.prepare(
-      `DELETE FROM savings_goals
-       WHERE year_id NOT IN (SELECT id FROM years)`
-    ).run();
-  }
-
   const orphanItemCount = Number(
     db
       .prepare(
@@ -192,7 +177,7 @@ const runOrphanCleanup = () => {
       `tags=${orphanTagCount}, ` +
       `entries=${orphanEntryCount}, ` +
       `groups=${orphanGroupCount}, ` +
-      `goals=${orphanGoalCount}, ` +
+      `` +
       `items=${orphanItemCount})`
   );
 };
@@ -223,7 +208,7 @@ if (!keyMismatch) {
     const repairInfo = repairEncryptionState(db);
     if (repairInfo.changed) {
       console.log(
-        `Encryption repair applied (entries: ${repairInfo.entriesUpdated}, goals: ${repairInfo.goalsUpdated}, items: ${repairInfo.itemsUpdated})`
+        `Encryption repair applied (entries: ${repairInfo.entriesUpdated}, goals: ${repairInfo.goalsUpdated}, items: ${repairInfo.itemsUpdated}, subscriptions: ${repairInfo.subscriptionsUpdated})`
       );
       const postState = evaluateEncryptionState(db);
       if (postState.encrypted) {
@@ -240,6 +225,9 @@ if (!keyMismatch) {
 }
 
 const MONTH_COLUMNS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const MONTH_COLUMNS_SQL = MONTH_COLUMNS.map((column) => `"${column}"`).join(', ');
+// The schema defaults months to zero, so insert NULL for a blank ledger.
+const BLANK_MONTHS_SQL = MONTH_COLUMNS.map(() => 'NULL').join(', ');
 const TAG_COLORS = new Set(['none', 'grey', 'green', 'orange', 'red']);
 const MONTH_COLUMN_SET = new Set(MONTH_COLUMNS);
 const ENTRY_NAME_MAX_LEN = 80;
@@ -319,11 +307,6 @@ const clearYearData = (yearId) => {
   }
   db.prepare('DELETE FROM entries WHERE year_id=?').run(yearId);
   db.prepare('DELETE FROM entry_groups WHERE year_id=?').run(yearId);
-  const goalIds = db.prepare('SELECT id FROM savings_goals WHERE year_id=?').all(yearId).map((row) => row.id);
-  if (goalIds.length) {
-    db.prepare(`DELETE FROM savings_items WHERE goal_id IN (${goalIds.map(() => '?').join(',')})`).run(...goalIds);
-    db.prepare(`DELETE FROM savings_goals WHERE id IN (${goalIds.map(() => '?').join(',')})`).run(...goalIds);
-  }
 };
 
 const getYearRow = (yearValue) => {
@@ -476,7 +459,37 @@ app.post('/api/pin/logout', (req, res) => {
   res.json({ ok: true });
 });
 
+app.use('/api/subscriptions', subscriptionsRouter(db, guardKeyMismatch));
+
 // Years
+const createYear = db.transaction((year, basedOnYear) => {
+  const source = basedOnYear === undefined ? null : getYearRow(basedOnYear);
+  if (basedOnYear !== undefined && !source) return 'source-not-found';
+
+  const result = db.prepare('INSERT INTO years(year) VALUES (?) ON CONFLICT(year) DO NOTHING').run(year);
+  if (result.changes === 0) return 'duplicate';
+  if (!source) return 'created';
+
+  const yearId = result.lastInsertRowid;
+  const groupIds = new Map();
+  const groups = db.prepare('SELECT id, type, name, sort_index FROM entry_groups WHERE year_id=? ORDER BY id').all(source.id);
+  const insertGroup = db.prepare('INSERT INTO entry_groups(type, name, year_id, sort_index) VALUES (?, ?, ?, ?)');
+  for (const group of groups) {
+    const newGroup = insertGroup.run(group.type, group.name, yearId, group.sort_index);
+    groupIds.set(group.id, newGroup.lastInsertRowid);
+  }
+
+  const insertEntry = db.prepare(
+    `INSERT INTO entries(type, name, year_id, group_id, comment, sort_index, ${MONTH_COLUMNS_SQL})
+     VALUES (?, ?, ?, ?, ?, ?, ${BLANK_MONTHS_SQL})`
+  );
+  const entries = db.prepare('SELECT type, name, group_id, comment, sort_index FROM entries WHERE year_id=? ORDER BY id').all(source.id);
+  for (const entry of entries) {
+    insertEntry.run(entry.type, entry.name, yearId, groupIds.get(entry.group_id) ?? null, entry.comment, entry.sort_index);
+  }
+  return 'created';
+});
+
 app.get('/api/years', (req,res)=>{
   if (guardKeyMismatch(res)) return;
   const years = db.prepare('SELECT year FROM years ORDER BY year ASC').all().map(r=>r.year);
@@ -489,13 +502,18 @@ app.get('/api/years/exists', (req,res)=>{
 });
 app.post('/api/years', (req,res)=>{
   if (guardKeyMismatch(res)) return;
-  const { year } = req.body;
+  const { year, basedOnYear } = req.body || {};
   if (!Number.isInteger(year) || String(year).length !== 4) return res.status(400).json({ error: 'Invalid year' });
+  if (basedOnYear !== undefined && (!Number.isInteger(basedOnYear) || String(basedOnYear).length !== 4)) {
+    return res.status(400).json({ error: 'Invalid source year' });
+  }
   try {
-    db.prepare('INSERT INTO years(year) VALUES (?)').run(year);
+    const result = createYear.immediate(year, basedOnYear);
+    if (result === 'source-not-found') return res.status(404).json({ error: 'Source year not found' });
+    if (result === 'duplicate') return res.status(409).json({ error: 'Year already in database' });
     res.json({ ok: true });
   } catch (e) {
-    if (String(e).includes('UNIQUE')) return res.status(409).json({ error: 'Year already in database' });
+    if (isSqliteBusyError(e)) return respondSqliteBusy(res);
     throw e;
   }
 });
@@ -508,15 +526,6 @@ app.delete('/api/years', (req,res)=>{
   if (ids.length) {
     db.prepare(`DELETE FROM entries WHERE year_id IN (${ids.map(()=>'?').join(',')})`).run(...ids);
     db.prepare(`DELETE FROM entry_groups WHERE year_id IN (${ids.map(()=>'?').join(',')})`).run(...ids);
-
-    const goals = db
-      .prepare(`SELECT id FROM savings_goals WHERE year_id IN (${ids.map(() => '?').join(',')})`)
-      .all(...ids);
-    const goalIds = goals.map((g) => g.id);
-    if (goalIds.length) {
-      db.prepare(`DELETE FROM savings_items WHERE goal_id IN (${goalIds.map(() => '?').join(',')})`).run(...goalIds);
-      db.prepare(`DELETE FROM savings_goals WHERE id IN (${goalIds.map(() => '?').join(',')})`).run(...goalIds);
-    }
 
     db.prepare(`DELETE FROM years WHERE id IN (${ids.map(()=>'?').join(',')})`).run(...ids);
   }
@@ -691,13 +700,11 @@ app.post('/api/entries', (req,res)=>{
           .prepare('SELECT COALESCE(MAX(sort_index),0) mx FROM entries WHERE year_id=? AND type=? AND group_id=?')
           .get(yr.id, type, normalizedGroupId);
   const mx = mxRow?.mx ?? 0;
-  const monthColumnsSql = MONTH_COLUMNS.map((col) => (col === 'Dec' ? '"Dec"' : col)).join(', ');
-  const monthPlaceholders = MONTH_COLUMNS.map(() => '?').join(', ');
-  const zeroValues = MONTH_COLUMNS.map(() => encryptNumber(0));
   const stmt = db.prepare(
-    `INSERT INTO entries(type,name,year_id,group_id,sort_index,${monthColumnsSql}) VALUES (?,?,?,?,?,${monthPlaceholders})`
+    `INSERT INTO entries(type, name, year_id, group_id, sort_index, ${MONTH_COLUMNS_SQL})
+     VALUES (?, ?, ?, ?, ?, ${BLANK_MONTHS_SQL})`
   );
-  const info = stmt.run(type, normalizedNameResult.value, yr.id, normalizedGroupId, Number(mx) + 1, ...zeroValues);
+  const info = stmt.run(type, normalizedNameResult.value, yr.id, normalizedGroupId, Number(mx) + 1);
   res.json({ ok: true, id: info.lastInsertRowid });
 });
 
@@ -881,26 +888,12 @@ app.post('/api/entries/reorder', (req,res)=>{
 // Savings
 app.get('/api/savings', (req,res)=>{
   if (guardKeyMismatch(res)) return;
-  const { year } = req.query;
-  const yr = getYearRow(year);
-  if (!yr) {
-    if (!Number.isInteger(Number(year))) return res.status(400).json({ error: 'Invalid year' });
-    return res.json({ goals: [] });
-  }
-  const goals = db
-    .prepare('SELECT id, name, target_value AS targetValue, sort_index FROM savings_goals WHERE year_id=? ORDER BY sort_index, id')
-    .all(yr.id);
-  const goalIds = goals.map((g)=>g.id);
-  const items = goalIds.length
-    ? db
-        .prepare(
-          `SELECT id, goal_id AS goalId, name, value, sort_index
-           FROM savings_items
-           WHERE goal_id IN (${goalIds.map(()=>'?').join(',')})
-           ORDER BY sort_index, id`
-        )
-        .all(...goalIds)
-    : [];
+  const goals = db.prepare(
+    'SELECT id, name, target_value AS targetValue, sort_index FROM savings_goals ORDER BY sort_index, id'
+  ).all();
+  const items = db.prepare(
+    'SELECT id, goal_id AS goalId, name, value, sort_index FROM savings_items ORDER BY sort_index, id'
+  ).all();
   const grouped = new Map();
   for (const item of items) {
     if (!grouped.has(item.goalId)) grouped.set(item.goalId, []);
@@ -927,9 +920,7 @@ app.get('/api/savings', (req,res)=>{
 
 app.post('/api/savings', (req,res)=>{
   if (guardKeyMismatch(res)) return;
-  const { year, name, targetValue } = req.body || {};
-  const yr = getYearRow(year);
-  if (!yr) return res.status(400).json({ error: 'Invalid or unknown year' });
+  const { name, targetValue } = req.body || {};
   const trimmedName = clampText(name, 80);
   if (!trimmedName) return res.status(400).json({ error: 'Goal name required' });
   let target = null;
@@ -938,12 +929,10 @@ app.post('/api/savings', (req,res)=>{
     if (!Number.isFinite(n)) return res.status(400).json({ error: 'Invalid target value' });
     target = encryptNumber(n);
   }
-  const mx = db
-    .prepare('SELECT COALESCE(MAX(sort_index), 0) AS mx FROM savings_goals WHERE year_id=?')
-    .get(yr.id).mx;
-  const info = db
-    .prepare('INSERT INTO savings_goals(year_id, name, target_value, sort_index) VALUES (?,?,?,?)')
-    .run(yr.id, trimmedName, target, Number(mx ?? 0) + 1);
+  const info = db.prepare(
+    `INSERT INTO savings_goals(name, target_value, sort_index)
+     SELECT ?, ?, COALESCE(MAX(sort_index), 0) + 1 FROM savings_goals`
+  ).run(trimmedName, target);
   res.json({ ok: true, id: info.lastInsertRowid });
 });
 
@@ -1033,8 +1022,11 @@ app.delete('/api/savings/items/:itemId', (req,res)=>{
 // Export
 app.post('/api/export', async (req,res,next)=>{
   if (guardKeyMismatch(res)) return;
-  const { years } = req.body || {};
-  if (!Array.isArray(years) || years.length===0) return res.status(400).json({ error: 'No years' });
+  const { years, savings = true, subscriptions = true } = req.body || {};
+  if (!Array.isArray(years) || typeof savings !== 'boolean' || typeof subscriptions !== 'boolean') {
+    return res.status(400).json({ error: 'Invalid export selection' });
+  }
+  if (!years.length && !savings && !subscriptions) return res.status(400).json({ error: 'No data selected' });
   if (years.length > MAX_EXPORT_YEARS) return res.status(400).json({ error: `Too many years (maximum ${MAX_EXPORT_YEARS})` });
   if (years.some((year) => !Number.isInteger(year) || year < 1000 || year > 9999)) {
     return res.status(400).json({ error: 'Invalid years' });
@@ -1045,7 +1037,8 @@ app.post('/api/export', async (req,res,next)=>{
   }
   exportInProgress = true;
   try {
-    const wb = await exportYearsToWorkbook([...new Set(years)]);
+    const wb = await exportYearsToWorkbook([...new Set(years)], { savings, subscriptions });
+    if (!wb.worksheets.length) return res.status(404).json({ error: 'No selected years found' });
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
     res.setHeader('Content-Disposition', 'attachment; filename="mopay_export.xlsx"');
     await wb.xlsx.write(res);
@@ -1072,6 +1065,12 @@ app.get('/api/import/template', async (_req,res,next)=>{
   }
 });
 
+const importCollectionNames = ['savings', 'subscriptions'];
+const countGlobalData = () => ({
+  savings: db.prepare('SELECT COUNT(*) AS count FROM savings_goals').get().count,
+  subscriptions: db.prepare('SELECT COUNT(*) AS count FROM subscriptions').get().count,
+});
+
 app.post('/api/import/validate', async (req,res)=>{
   if (guardKeyMismatch(res)) return;
   const { name, data } = req.body || {};
@@ -1090,9 +1089,22 @@ app.post('/api/import/validate', async (req,res)=>{
       ? db.prepare(`SELECT year FROM years WHERE year IN (${years.map(() => '?').join(',')})`).all(...years)
       : [];
     const existingSet = new Set(existing.map((row) => row.year));
+    const existingGlobals = countGlobalData();
     res.json({
       ok: true,
       years: parsed.years.map(({ year, counts }) => ({ year, exists: existingSet.has(year), ...counts })),
+      collections: {
+        savings: {
+          existing: existingGlobals.savings,
+          count: parsed.globals.savings.length,
+          items: parsed.globals.savings.reduce((total, goal) => total + goal.items.length, 0),
+        },
+        subscriptions: {
+          existing: existingGlobals.subscriptions,
+          count: parsed.globals.subscriptions.length,
+          limit: MAX_SUBSCRIPTIONS,
+        },
+      },
       warnings: parsed.warnings,
     });
   } catch (err) {
@@ -1112,12 +1124,17 @@ app.post('/api/import', async (req,res)=>{
       message: 'Another import is currently running. Please wait and try again.',
     });
   }
-  const { name, data, overwriteYears, importYears } = req.body || {};
+  const { name, data, overwriteYears, importYears, collections } = req.body || {};
   if (!isImportFileName(name)) {
     return res.status(400).json({ ok: false, error: 'INVALID_NAME', message: 'Select an .xlsx file based on the Mopay import template.' });
   }
   if (!data || typeof data !== 'string') {
     return res.status(400).json({ ok: false, error: 'MISSING_DATA' });
+  }
+  if (collections !== undefined && (!collections || typeof collections !== 'object' ||
+      Array.isArray(collections) || Object.entries(collections).some(([key, mode]) =>
+        !importCollectionNames.includes(key) || !['skip', 'add', 'append', 'replace'].includes(mode)))) {
+    return res.status(400).json({ ok: false, error: 'INVALID_COLLECTION_SELECTION', message: 'Choose a valid import action.' });
   }
   const overwriteSet = new Set(
     Array.isArray(overwriteYears)
@@ -1136,29 +1153,53 @@ app.post('/api/import', async (req,res)=>{
     if (!parsed.ok) return res.status(400).json(templateErrorBody(parsed));
     const allSheets = parsed.years;
     const workbookYears = allSheets.map(({ year }) => year);
-    const yearsToImport = importYearSet.size ? workbookYears.filter((y) => importYearSet.has(y)) : workbookYears;
-    const sheets = allSheets.filter(({ year }) => yearsToImport.includes(year));
-
-    const existing = workbookYears.length
-      ? db.prepare(`SELECT year FROM years WHERE year IN (${workbookYears.map(() => '?').join(',')})`).all(...workbookYears)
-      : [];
-    const existingSet = new Set(existing.map((row) => row.year));
-
-    if (importYearSet.size) {
-      const missingOverwrite = yearsToImport.filter((year) => existingSet.has(year) && !overwriteSet.has(year));
-      if (missingOverwrite.length) {
-        return res.status(400).json({ ok: false, error: 'OVERWRITE_REQUIRED', years: missingOverwrite });
-      }
-    }
-
-    const results = {
-      imported: [],
-      skipped: [],
-      overwritten: [],
-    };
+    const explicitYears = importYearSet.size > 0 || collections !== undefined;
+    const sheets = explicitYears ? allSheets.filter(({ year }) => importYearSet.has(year)) : allSheets;
 
     const importTx = db.transaction(() => {
-      for (const { year, incomes, expenses, goals } of sheets) {
+      const existing = workbookYears.length
+        ? db.prepare(`SELECT year FROM years WHERE year IN (${workbookYears.map(() => '?').join(',')})`).all(...workbookYears)
+        : [];
+      const existingSet = new Set(existing.map(({ year }) => year));
+      const missingOverwrite = explicitYears
+        ? sheets.filter(({ year }) => existingSet.has(year) && !overwriteSet.has(year)).map(({ year }) => year)
+        : [];
+      if (missingOverwrite.length) return { error: 'OVERWRITE_REQUIRED', years: missingOverwrite };
+
+      const counts = countGlobalData();
+      const modes = Object.fromEntries(importCollectionNames.map(key => [
+        key, collections?.[key] ?? (collections === undefined && !counts[key] ? 'add' : 'skip'),
+      ]));
+      // Older clients use add only for an empty collection. Append is an explicit choice.
+      const conflicts = importCollectionNames.filter(key =>
+        modes[key] === 'add' && counts[key] && parsed.globals[key].length
+      );
+      if (conflicts.length) {
+        return {
+          error: 'COLLECTION_OVERWRITE_REQUIRED',
+          existing: Object.fromEntries(conflicts.map(key => [key, counts[key]])),
+          message: 'The database now has data in a selected collection. Review the import and confirm replacement if needed.',
+        };
+      }
+
+      const incomingSubscriptions = parsed.globals.subscriptions.length;
+      if (modes.subscriptions === 'append' && counts.subscriptions + incomingSubscriptions > MAX_SUBSCRIPTIONS && incomingSubscriptions > 0) {
+        return {
+          error: 'SUBSCRIPTION_LIMIT',
+          existing: counts.subscriptions,
+          limit: MAX_SUBSCRIPTIONS,
+          message: `Adding ${incomingSubscriptions} subscriptions would exceed the limit of ${MAX_SUBSCRIPTIONS}, including archived subscriptions.`,
+        };
+      }
+
+      const results = {
+        imported: [],
+        skipped: explicitYears ? workbookYears.filter(year => existingSet.has(year) && !importYearSet.has(year)) : [],
+        overwritten: [],
+        collections: {},
+      };
+
+      for (const { year, incomes, expenses, exported } of sheets) {
         const exists = existingSet.has(year);
         const shouldOverwrite = overwriteSet.has(year);
         if (exists && !shouldOverwrite) {
@@ -1177,10 +1218,9 @@ app.post('/api/import', async (req,res)=>{
         }
         if (!yearRow) throw new Error('YEAR_CREATE_FAILED');
 
-        const monthColumnsSql = MONTH_COLUMNS.map((col) => (col === 'Dec' ? '"Dec"' : col)).join(', ');
         const monthPlaceholders = MONTH_COLUMNS.map(() => '?').join(', ');
         const insertEntry = db.prepare(
-          `INSERT INTO entries(type,name,year_id,group_id,comment,${monthColumnsSql},sort_index)
+          `INSERT INTO entries(type,name,year_id,group_id,comment,${MONTH_COLUMNS_SQL},sort_index)
            VALUES (?,?,?,?, ?, ${monthPlaceholders}, ?)`
         );
         const insertTag = db.prepare(
@@ -1203,7 +1243,7 @@ app.post('/api/import', async (req,res)=>{
             // The template parser already maps "Ungrouped" and empty names to null.
             const normalized = clampText(groupName ?? '', 40);
             if (!normalized) return null;
-            if (groupIdByName.has(normalized)) return groupIdByName.get(normalized);
+            if (!exported && groupIdByName.has(normalized)) return groupIdByName.get(normalized);
             groupSort += 1;
             const info = insertGroup.run(entryType, normalized, yearRow.id, groupSort);
             const id = info.lastInsertRowid;
@@ -1245,32 +1285,38 @@ app.post('/api/import', async (req,res)=>{
         importEntriesForType(incomes, 'income');
         importEntriesForType(expenses, 'expense');
 
-        const insertGoal = db.prepare(
-          'INSERT INTO savings_goals(year_id, name, target_value, sort_index) VALUES (?,?,?,?)'
-        );
-        const insertItem = db.prepare(
-          'INSERT INTO savings_items(goal_id, name, value, sort_index) VALUES (?,?,?,?)'
-        );
-        goals.forEach((goal, goalIndex) => {
-          const info = insertGoal.run(
-            yearRow.id,
-            goal.name,
-            encryptNumber(goal.targetValue),
-            goalIndex
-          );
-          const goalId = info.lastInsertRowid;
+        results.imported.push(year);
+      }
+
+      if (modes.savings !== 'skip' && parsed.globals.savings.length) {
+        if (modes.savings === 'replace') db.prepare('DELETE FROM savings_goals').run();
+        const firstGoalIndex = modes.savings === 'append' && counts.savings > 0
+          ? db.prepare('SELECT COALESCE(MAX(sort_index), 0) + 1 AS next FROM savings_goals').get().next
+          : 0;
+        const insertGoal = db.prepare('INSERT INTO savings_goals(name, target_value, sort_index) VALUES (?,?,?)');
+        const insertItem = db.prepare('INSERT INTO savings_items(goal_id, name, value, sort_index) VALUES (?,?,?,?)');
+        parsed.globals.savings.forEach((goal, goalIndex) => {
+          const goalId = insertGoal.run(goal.name, encryptNumber(goal.targetValue), firstGoalIndex + goalIndex).lastInsertRowid;
           goal.items.forEach((item, itemIndex) => {
             insertItem.run(goalId, item.name || null, encryptNumber(item.value), itemIndex);
           });
         });
-
-        results.imported.push(year);
+        results.collections.savings = parsed.globals.savings.length;
       }
+
+      if (modes.subscriptions !== 'skip' && parsed.globals.subscriptions.length) {
+        if (modes.subscriptions === 'replace') db.prepare('DELETE FROM subscriptions').run();
+        const insertSubscription = prepareSubscriptionInsert(db);
+        parsed.globals.subscriptions.forEach(insertSubscription);
+        results.collections.subscriptions = parsed.globals.subscriptions.length;
+      }
+
+      return results;
     });
 
-    importTx();
-    if (importYearSet.size) {
-      results.skipped = workbookYears.filter((year) => existingSet.has(year) && !overwriteSet.has(year) && !importYearSet.has(year));
+    const results = importTx.immediate();
+    if (results.error) {
+      return res.status(results.error === 'OVERWRITE_REQUIRED' ? 400 : 409).json({ ok: false, ...results });
     }
     res.json({ ok: true, ...results });
   } catch (err) {
@@ -1310,6 +1356,7 @@ app.post('/api/encryption/reset', (req,res)=>{
     return res.status(403).json({ error: 'REAUTH_REQUIRED', message: 'Enter the PIN again to reset the database.' });
   }
   const resetTx = db.transaction(() => {
+    db.prepare('DELETE FROM subscriptions').run();
     db.prepare('DELETE FROM entries').run();
     db.prepare('DELETE FROM savings_items').run();
     db.prepare('DELETE FROM savings_goals').run();

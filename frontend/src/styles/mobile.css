@@ -123,7 +123,7 @@ span.mlist-group-name { display: inline-flex; align-items: center; cursor: defau
 .mlist-rows { margin: 0; padding: 0; list-style: none; overflow: hidden; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
 .mlist-item { position: relative; display: flex; align-items: center; border-bottom: 1px solid var(--border); background: var(--surface); }
 .mlist-item:last-child { border-bottom: 0; }
-.mlist-item.is-tagged::before { content: ""; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 2px 2px 0; background: var(--tag-c); }
+.mlist-item.is-tagged::before { content: ""; position: absolute; right: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 2px 0 0 2px; background: var(--tag-c); pointer-events: none; }
 .mlist-item.is-active { background: var(--accent-soft); }
 .mlist-item.is-selected { background: color-mix(in srgb, var(--danger) 10%, var(--surface)); }
 .mlist-item.is-dragging { z-index: 2; box-shadow: var(--shadow-pop); }

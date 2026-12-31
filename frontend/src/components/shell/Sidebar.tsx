@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { Api } from '../../api';
+import { Api, savingsQueryKey } from '../../api';
 import { useAppStore } from '../../store';
 import { formatCurrencyWhole } from '../../utils/currency';
 import { MONTHS } from '../../utils/months';
@@ -17,11 +17,12 @@ const yearTotal = (entries: EntryValues[]) =>
 function useSectionMeta(): Partial<Record<Section, string>> {
   const year = useAppStore((s) => s.year);
   const show = useAppStore((s) => s.showNavTotals);
-  const enabled = useAppStore((s) => s.pinSession && s.financialReady) && Boolean(year) && show;
+  const savingsEnabled = useAppStore((s) => s.pinSession && s.financialReady) && show;
+  const enabled = savingsEnabled && Boolean(year);
   // Same query keys as the views, so the sidebar reuses their cached data.
   const expenses = useQuery({ enabled, queryKey: ['entries', 'expense', year], queryFn: () => Api.entries.list('expense', year!) });
   const incomes = useQuery({ enabled, queryKey: ['entries', 'income', year], queryFn: () => Api.entries.list('income', year!) });
-  const savings = useQuery({ enabled, queryKey: ['savings', year], queryFn: () => Api.savings.list(year!) });
+  const savings = useQuery({ enabled: savingsEnabled, queryKey: savingsQueryKey, queryFn: Api.savings.list });
   const goals = savings.data?.goals?.length;
   if (!show) return {};
   return {

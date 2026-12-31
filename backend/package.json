@@ -32,8 +32,13 @@
     "zip-stream": {
       "archiver-utils": "5.0.2"
     },
-    "brace-expansion": "^2.1.7",
+    "minimatch@5": {
+      "brace-expansion": "^2.1.7"
+    },
     "cross-spawn": "^7.1.1",
-    "glob": "^15.0.9"
+    "glob": {
+      ".": "^15.0.9",
+      "minimatch": "11.0.25"
+    }
   }
 }

@@ -1,0 +1,124 @@
+.subscriptions-view { display: grid; gap: var(--sp-12); min-width: 0; }
+.subscription-summary,
+.subscriptions-panel { margin: 0; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.subscription-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.subscription-summary > div { min-width: 0; padding: var(--sp-12) var(--sp-16); }
+.subscription-summary > div + div { border-left: 1px solid var(--border); }
+.subscription-summary dt { color: var(--text-2); font-size: var(--fs-small); }
+.subscription-summary dd { margin: 3px 0 0; font-size: var(--fs-h3); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.subscription-list-actions { display: none; justify-content: flex-end; }
+.subscription-list-actions:has(> button) { display: flex; }
+.subscription-list-actions button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent-text); }
+.subscription-sort-mobile { display: none; }
+.subscription-list, .subscription-agenda ul { list-style: none; margin: 0; padding: 0; }
+.subscription-list-head,
+.subscription-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, .7fr) minmax(0, .9fr) minmax(0, 1.3fr) 16px;
+  align-items: center;
+  column-gap: var(--sp-12);
+  padding: var(--sp-12) var(--sp-16);
+  text-align: left;
+}
+.subscription-list-head { font-size: var(--fs-caption); font-weight: var(--fw-semibold); color: var(--text-2); }
+.subscription-sort-column {
+  display: flex; align-items: center; gap: var(--sp-4); min-width: 0; padding: 3px 0;
+  border: 0; background: transparent; color: inherit; font: inherit; text-align: left;
+}
+.subscription-sort-column:hover, .subscription-sort-column[aria-pressed="true"] { color: var(--accent-text); }
+.subscription-sort-column .ui-icon { flex: none; }
+.subscription-sort-ascending { transform: rotate(180deg); }
+.subscription-row, .subscription-agenda-item {
+  width: 100%; min-height: 48px; border: 0; border-top: 1px solid var(--border);
+  background: transparent; color: var(--text-1); font: inherit; overflow-wrap: anywhere;
+}
+.subscription-row:hover, .subscription-agenda-item:hover,
+.subscription-days button:hover { background: var(--surface-2); }
+.subscription-row:focus-visible, .subscription-agenda-item:focus-visible,
+.subscription-days button:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
+.subscription-name, .subscription-price { display: grid; justify-items: start; min-width: 0; }
+.subscription-name small, .subscription-price small { color: var(--text-2); font-size: var(--fs-caption); }
+.subscription-price { font-variant-numeric: tabular-nums; }
+.subscription-action { display: flex; align-items: center; gap: var(--sp-4); color: var(--text-2); }
+.subscription-warning { color: var(--warning); }
+.subscription-row-chevron { color: var(--text-3); }
+.subscription-empty { display: grid; justify-items: center; gap: var(--sp-8); padding: var(--sp-24) var(--sp-12); color: var(--text-2); }
+.subscription-empty h2 { margin: 0; color: var(--text-1); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.subscriptions-loading { color: var(--text-2); }
+.subscription-calendar-head,
+.subscription-calendar-controls { display: flex; align-items: center; gap: var(--sp-4); }
+.subscription-calendar-head { justify-content: space-between; gap: var(--sp-8); flex-wrap: wrap; padding: var(--sp-8) var(--sp-12); }
+.subscription-calendar-head h2, .subscription-agenda h3 { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.subscription-week, .subscription-days { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.subscription-week span { padding: var(--sp-4); text-align: center; color: var(--text-2); font-size: var(--fs-caption); }
+.subscription-days > * { min-width: 0; border: 0; border-top: 1px solid var(--border); border-right: 1px solid var(--border); }
+.subscription-days > :nth-child(7n) { border-right: 0; }
+.subscription-days > span { background: var(--surface-2); }
+.subscription-days button {
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px; min-height: 76px;
+  padding: var(--sp-4); background: var(--surface); color: var(--text-1); font: inherit; text-align: left;
+}
+.subscription-days button[aria-pressed="true"] { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+.subscription-day-number { align-self: flex-start; min-width: 20px; padding: 0 2px; text-align: center; font-variant-numeric: tabular-nums; }
+.subscription-days button[aria-current="date"] .subscription-day-number { border-radius: var(--r-sm); background: var(--accent); color: var(--on-accent); }
+.subscription-day-events { display: grid; gap: 2px; min-width: 0; }
+.subscription-event-mark { display: block; min-width: 0; color: var(--accent-text); background: var(--accent-soft); border-radius: var(--r-sm); }
+.subscription-event-mark > span { display: block; padding-inline: var(--sp-4); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: var(--fs-caption); }
+.subscription-event-mark.is-cancel { color: var(--warning); background: var(--warning-soft); }
+.subscription-event-mark.is-trial-end { color: var(--text-2); background: var(--surface-3); }
+.subscription-day-more { color: var(--text-2); font-size: var(--fs-caption); }
+.subscription-legend { display: flex; flex-wrap: wrap; gap: var(--sp-12); padding: var(--sp-8) var(--sp-12); border-block: 1px solid var(--border); color: var(--text-2); font-size: var(--fs-caption); }
+.subscription-legend > span { display: inline-flex; gap: var(--sp-4); align-items: center; }
+.subscription-legend .subscription-event-mark { width: 8px; height: 8px; background: var(--accent); }
+.subscription-legend .subscription-event-mark.is-cancel { background: var(--warning); }
+.subscription-legend .subscription-event-mark.is-trial-end { background: var(--text-3); }
+.subscription-agenda > :is(h3,p) { margin: 0; padding: var(--sp-8) var(--sp-12); }
+.subscription-agenda > p { padding-top: 0; color: var(--text-2); }
+.subscription-agenda-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--sp-4) var(--sp-12); padding: var(--sp-8) var(--sp-12); text-align: left; }
+.subscription-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-12); min-inline-size: 0; margin: 0; padding: 0; border: 0; }
+.subscription-field-wide { grid-column: 1 / -1; }
+.subscription-extra summary { color: var(--accent-text); cursor: pointer; }
+.subscription-extra .ui-field { margin-top: var(--sp-8); }
+.subscription-dialog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-8); }
+.subscription-dialog-actions .subscription-delete-action { margin-inline-end: auto; color: var(--danger); }
+.subscription-details { display: grid; gap: var(--sp-12); }
+.subscription-details p { margin: 0; }
+.subscription-details-status { color: var(--text-2); font-weight: var(--fw-semibold); }
+.subscription-details dl { margin: 0; }
+.subscription-details dl > div { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-8); padding: var(--sp-8) 0; border-top: 1px solid var(--border); }
+.subscription-details dt { color: var(--text-2); }
+.subscription-details dd { margin: 0; overflow-wrap: anywhere; }
+.subscription-notes { white-space: pre-wrap; overflow-wrap: anywhere; }
+.subscription-manage-link { display: inline-flex; align-items: center; justify-self: start; color: var(--accent-text); }
+.subscription-calendar-download { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-8); color: var(--text-2); font-size: var(--fs-small); }
+
+@media (max-width: 959px) {
+  .subscription-summary > div { padding: var(--sp-8); }
+  .subscription-summary dt { font-size: var(--fs-caption); }
+  .subscription-summary dd { font-size: var(--fs-body); }
+  .subscription-list-actions:not(:empty) { display: flex; flex-wrap: wrap; align-items: end; gap: var(--sp-8); }
+  .subscription-list-actions > button { margin-inline-start: auto; }
+  .subscription-sort-mobile { display: grid; flex: 1 1 140px; min-width: 0; max-width: 230px; }
+  .subscription-sort-mobile .ui-input { font-size: 16px; }
+  .subscription-list-head { display: none; }
+  .subscription-row { grid-template-columns: minmax(0, 1fr) minmax(0, .7fr) 16px; row-gap: 3px; padding: var(--sp-8) var(--sp-12); }
+  .subscription-list li:first-child .subscription-row { border-top: 0; border-radius: var(--r-lg) var(--r-lg) 0 0; }
+  .subscription-name { grid-area: 1 / 1; }
+  .subscription-price { grid-area: 1 / 2; justify-items: end; text-align: right; }
+  .subscription-cycle { grid-area: 2 / 2; text-align: right; color: var(--text-2); }
+  .subscription-action { grid-area: 2 / 1; font-size: var(--fs-caption); }
+  .subscription-row-chevron { grid-area: 1 / 3 / span 2; }
+  .subscription-days button { min-height: 48px; align-items: center; }
+  .subscription-day-number { align-self: center; }
+  .subscription-day-events { display: flex; flex-wrap: wrap; justify-content: center; gap: 2px; }
+  .subscription-day-events .subscription-event-mark { width: 6px; height: 6px; background: var(--accent); }
+  .subscription-day-events .is-cancel { background: var(--warning); }
+  .subscription-day-events .is-trial-end { background: var(--text-3); }
+  .subscription-day-events :is(.subscription-event-mark > span,.subscription-day-more) { display: none; }
+  .subscription-calendar-controls .ui-button { min-width: 44px; min-height: 44px; }
+  .subscription-form .ui-input { font-size: 16px; }
+}
+
+@media (max-width: 380px) {
+  .subscription-fields { grid-template-columns: minmax(0, 1fr); }
+}

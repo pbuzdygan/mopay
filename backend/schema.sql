@@ -32,12 +32,10 @@ CREATE INDEX IF NOT EXISTS idx_entries_year_type ON entries(year_id, type);
 
 CREATE TABLE IF NOT EXISTS savings_goals (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  year_id INTEGER NOT NULL,
   name TEXT NOT NULL,
   target_value REAL,
   sort_index INTEGER DEFAULT 0,
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-  FOREIGN KEY(year_id) REFERENCES years(id)
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS savings_items (
@@ -49,7 +47,6 @@ CREATE TABLE IF NOT EXISTS savings_items (
   FOREIGN KEY(goal_id) REFERENCES savings_goals(id) ON DELETE CASCADE
 );
 
-CREATE INDEX IF NOT EXISTS idx_savings_goals_year ON savings_goals(year_id);
 CREATE INDEX IF NOT EXISTS idx_savings_items_goal ON savings_items(goal_id);
 
 CREATE TABLE IF NOT EXISTS entry_tags (
@@ -64,3 +61,19 @@ CREATE TABLE IF NOT EXISTS entry_tags (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_entry_tags_entry_month ON entry_tags(entry_id, month);
 CREATE INDEX IF NOT EXISTS idx_entry_tags_entry ON entry_tags(entry_id);
+
+CREATE TABLE IF NOT EXISTS subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('paid', 'trial')),
+  cycle_months INTEGER NOT NULL CHECK(cycle_months IN (1, 3, 12)),
+  price_minor TEXT,
+  currency TEXT NOT NULL DEFAULT 'PLN' CHECK(currency = 'PLN'),
+  start_on TEXT NOT NULL,
+  first_charge_on TEXT,
+  trial_ends_on TEXT,
+  cancel_by TEXT,
+  manage_url TEXT,
+  notes TEXT NOT NULL,
+  cancelled_on TEXT
+);

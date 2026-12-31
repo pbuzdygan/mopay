@@ -86,9 +86,11 @@ Main tables:
   - one optional tag per `(entry_id, month)`
   - stores color, note text, timestamps
 - `savings_goals`
-  - savings containers per year
+  - global savings goals
 - `savings_items`
   - rows nested under a savings goal
+- `subscriptions`
+  - global paid and trial subscriptions, including archive dates
 - `meta`
   - created by migration code
   - stores encryption and PIN-related metadata such as `enc_migrated`, `enc_notice_pending`, `enc_key_fingerprint`, `pin_hash`
@@ -97,7 +99,6 @@ Important indexing currently present:
 
 - `idx_entry_groups_year_type`
 - `idx_entries_year_type`
-- `idx_savings_goals_year`
 - `idx_savings_items_goal`
 - `idx_entry_tags_entry_month`
 - `idx_entry_tags_entry`
@@ -174,16 +175,16 @@ When enabled, only explicitly allowed origins can call the API cross-origin.
 
 [`backend/export.js`](.../backend/export.js) is responsible for:
 
-- exporting selected years to a styled XLSX workbook
+- exporting selected yearly ledgers and optional global Savings and Subscriptions sheets to XLSX
 - generating the canonical XLSX import template
 
 [`backend/server.js`](.../backend/server.js) handles import orchestration:
 
 - validates workbook structure and sheet names
-- maps import sheets to target years
+- maps yearly sheets to target years and global sheets to their respective collections
 - supports partial import selection
-- requires explicit overwrite selection for existing years
-- imports groups, entries, tags, savings goals, and savings items in a transaction
+- requires explicit replacement for existing years or populated global collections
+- imports grouped ledger entries, tags, Savings and Subscriptions in a transaction
 - guards against concurrent imports with an in-process lock
 
 ## 6. API Surface

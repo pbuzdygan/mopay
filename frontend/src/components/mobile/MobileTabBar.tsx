@@ -15,7 +15,7 @@ export function MobileTabBar() {
   return (
     <>
       <nav className="mtabs" aria-label="Primary">
-        {SECTIONS.map((section) => (
+        {SECTIONS.filter(section => section.id !== 'subscriptions').map((section) => (
           <button
             key={section.id}
             type="button"
@@ -30,7 +30,7 @@ export function MobileTabBar() {
           type="button"
           aria-haspopup="dialog"
           aria-expanded={moreOpen}
-          aria-current={settingsOpen ? 'page' : undefined}
+          aria-current={settingsOpen || tab === 'subscriptions' ? 'page' : undefined}
           onClick={() => setMoreOpen(true)}
         >
           <Icon name="menu-2" />
@@ -48,12 +48,21 @@ function MoreSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
   const themeMode = useAppStore((s) => s.themeMode);
   const setThemeMode = useAppStore((s) => s.setThemeMode);
   const openSettings = useAppStore((s) => s.openSettings);
-  const { lockSession } = useShellActions();
+  const { lockSession, tab, goTo } = useShellActions();
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const { years } = useYears();
 
   return (
     <Dialog open={open} title="More" size="sm" mobileAlign="bottom" onClose={onClose}>
       <ul className="more-list">
+        <li>
+          <button type="button" className="more-item" aria-current={!settingsOpen && tab === 'subscriptions' ? 'page' : undefined}
+            onClick={() => { onClose(); goTo('subscriptions'); }}
+          >
+            <Icon name="calendar-repeat" />
+            <span>Subscriptions</span>
+          </button>
+        </li>
         <li>
           <button
             type="button"

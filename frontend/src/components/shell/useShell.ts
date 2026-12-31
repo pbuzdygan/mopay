@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Api } from '../../api';
-import { useAppStore } from '../../store';
+import { useAppStore, type Tab } from '../../store';
 
-export type Section = 'expenses' | 'incomes' | 'savings' | 'reports';
+export type Section = Tab;
 export type EditMode = 'order' | 'remove';
 
 // 'reports' stays the internal key of Overview (plan D2).
@@ -12,6 +12,7 @@ export const SECTIONS: Array<{ id: Section; label: string; icon: string; maskIco
   { id: 'expenses', label: 'Expenses', icon: 'credit-card-pay', maskIcon: '/icons/ui/credit-card-pay.svg' },
   { id: 'incomes', label: 'Incomes', icon: 'wallet', maskIcon: '/icons/ui/wallet.svg' },
   { id: 'savings', label: 'Savings', icon: 'pig-money', maskIcon: '/icons/ui/pig-money.svg' },
+  { id: 'subscriptions', label: 'Subscriptions', icon: 'calendar-repeat', maskIcon: '/icons/ui/calendar-repeat.svg' },
 ];
 
 export function useYears() {
@@ -26,6 +27,7 @@ export function useShellEffects() {
   const year = useAppStore((s) => s.year);
   const setYear = useAppStore((s) => s.setYear);
   const tab = useAppStore((s) => s.tab);
+  const settingsOpen = useAppStore((s) => s.settingsOpen);
   const editMode = useAppStore((s) => s.editMode);
   const setEditMode = useAppStore((s) => s.setEditMode);
   const openModal = useAppStore((s) => s.openModal);
@@ -34,17 +36,21 @@ export function useShellEffects() {
 
   useEffect(() => {
     if (!yearsQ.isSuccess) return;
-    if (years.length === 0 && !initiateYear) openModal('initiateYear');
-    if (years.length > 0 && initiateYear) closeModal('initiateYear');
-  }, [yearsQ.isSuccess, years, initiateYear, openModal, closeModal]);
+    const needsYear = !settingsOpen && (tab === 'expenses' || tab === 'incomes') && !years.length;
+    if (needsYear && !initiateYear) openModal('initiateYear');
+    if (!needsYear && initiateYear) closeModal('initiateYear');
+  }, [yearsQ.isSuccess, years.length, settingsOpen, tab, initiateYear, openModal, closeModal]);
 
   useEffect(() => {
-    if (!years.length) return;
+    if (!years.length) {
+      if (year !== null && yearsQ.isSuccess) setYear(null);
+      return;
+    }
     if (!year || !years.includes(year)) setYear(years[years.length - 1]);
-  }, [years, year, setYear]);
+  }, [years, year, setYear, yearsQ.isSuccess]);
 
   useEffect(() => {
-    if ((tab === 'reports' || tab === 'savings') && editMode) setEditMode(null);
+    if (tab !== 'expenses' && tab !== 'incomes' && editMode) setEditMode(null);
   }, [tab, editMode, setEditMode]);
 
   useSearchShortcut();
@@ -130,6 +136,8 @@ export function useShellActions() {
     ? 'Search incomes'
     : tab === 'savings'
     ? 'Search savings'
+    : tab === 'subscriptions'
+    ? 'Search subscriptions'
     : 'Search';
 
   return { tab, editMode, exitEditMode, selectEditMode, goTo, searchQuery, changeSearch, setSearchQuery, lockSession, searchPlaceholder };

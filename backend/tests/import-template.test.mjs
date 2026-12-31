@@ -4,13 +4,14 @@ import { createRequire } from 'node:module';
 import { loadImportWorkbook } from '../importParser.js';
 import { parseImportTemplate, readAmount } from '../importTemplate.js';
 
+import { GLOBAL_SHEETS, globalSheetTitle } from '../workbookFormat.js';
+
 const require = createRequire(import.meta.url);
 const ExcelJS = require('exceljs');
 const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const zeros = MONTHS.map(() => 0);
 
-// Mirrors the layout of exportImportTemplateWorkbook(); `edit` receives the row
-// list (column A text + month values) before it is written to the sheet.
+// Legacy template fixture with Savings blocks inside its annual sheet.
 function templateRows() {
   return [
     ['Mopay Import Template'],
@@ -73,14 +74,14 @@ test('template without the example group imports entries placed under Group: Ung
   assert.deepEqual(parsed.warnings, []);
   const [year] = parsed.years;
   assert.equal(year.year, 2026);
-  assert.deepEqual(year.counts, { incomes: 1, expenses: 2, groups: 0, goals: 0 });
+  assert.deepEqual(year.counts, { incomes: 1, expenses: 2, groups: 0 });
   assert.deepEqual(year.incomes, [
     { kind: 'group', name: null },
     { kind: 'entry', name: 'Salary', comment: 'net', months: [5000, 5000, ...MONTHS.slice(2).map(() => 5100)], tags: {}, row: 6 },
   ]);
   const [rent, fuel] = entries(year.expenses);
   assert.deepEqual(rent.months, MONTHS.map(() => 1500.5));
-  assert.deepEqual(fuel.months.slice(0, 3), [null, 200, 0]);
+  assert.deepEqual(fuel.months.slice(0, 3), [null, 200, null]);
 });
 
 test('Group: Ungrouped header is optional and matched case-insensitively', () => {
@@ -110,9 +111,10 @@ test('deleted end marker and header row do not swallow or drop rows', () => {
 test('leftover template examples are imported but reported as a warning', () => {
   const parsed = parseImportTemplate(workbookFrom(templateRows()));
   assert.equal(parsed.ok, true);
-  assert.equal(parsed.warnings.length, 1);
+  assert.equal(parsed.warnings.length, 2);
+  assert.match(parsed.warnings[1].message, /Legacy Savings from 2026/);
   assert.match(parsed.warnings[0].message, /group "Example name".*entry "Example Income".*savings goal "Example name"/);
-  assert.deepEqual(parsed.years[0].goals[0].items, [{ name: 'Example', value: 0 }]);
+  assert.deepEqual(parsed.globals.savings[0].items, [{ name: 'Example', value: 0 }]);
 });
 
 test('unreadable amounts and nameless rows fail with cell addresses instead of becoming 0', () => {
@@ -157,7 +159,7 @@ test('missing Savings section is fine; missing Expenses section is a warning', (
   assert.deepEqual(parsed.warnings.map((item) => item.message).filter((message) => /section not found/.test(message)), [
     'Expenses section not found; no expenses will be imported',
   ]);
-  assert.deepEqual(parsed.years[0].goals, []);
+  assert.deepEqual(parsed.globals.savings, []);
 });
 
 test('savings goals stacked in one column are parsed separately', () => {
@@ -168,7 +170,7 @@ test('savings goals stacked in one column are parsed separately', () => {
     ['Holiday'], ['Target', '2 000'], ['Name', 'Value'], ['May', 150]);
   const parsed = parseImportTemplate(workbookFrom(rows));
   assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
-  assert.deepEqual(parsed.years[0].goals, [
+  assert.deepEqual(parsed.globals.savings, [
     { name: 'Car', targetValue: 1000, items: [{ name: 'Deposit', value: 200 }] },
     { name: 'Holiday', targetValue: 2000, items: [{ name: 'May', value: 150 }] },
   ]);
@@ -177,6 +179,13 @@ test('savings goals stacked in one column are parsed separately', () => {
 test('amount reader accepts template conventions and rejects ambiguous text', () => {
   assert.deepEqual(readAmount(null), { value: 0 });
   assert.deepEqual(readAmount(''), { value: 0 });
+  const ledger = { blankValue: null };
+  assert.deepEqual(readAmount(null, ledger), { value: null });
+  assert.deepEqual(readAmount('  ', ledger), { value: null });
+  assert.deepEqual(readAmount({ formula: 'A1', result: '' }, ledger), { value: null });
+  assert.deepEqual(readAmount({ formula: 'A1', result: 0 }, ledger), { value: 0 });
+  assert.deepEqual(readAmount(0, ledger), { value: 0 });
+  assert.deepEqual(readAmount('0', ledger), { value: 0 });
   assert.deepEqual(readAmount('-'), { value: null });
   assert.deepEqual(readAmount('–'), { value: null });
   assert.deepEqual(readAmount('1 234,5'), { value: 1234.5 });
@@ -186,4 +195,125 @@ test('amount reader accepts template conventions and rejects ambiguous text', ()
   assert.ok(readAmount('1,234.56').error);
   assert.ok(readAmount(new Date()).error);
   assert.ok(readAmount({ formula: 'A1/0', result: { error: '#DIV/0!' } }).error);
+});
+
+function globalWorksheet(workbook, key, rows) {
+  const { name, headers } = GLOBAL_SHEETS[key];
+  const sheet = workbook.addWorksheet(name);
+  sheet.addRow([globalSheetTitle(name)]);
+  sheet.addRow(['Instructions']);
+  sheet.addRow(headers);
+  sheet.addRows(rows);
+  return sheet;
+}
+
+test('global-only XLSX imports Excel dates, decimal prices, and matching Savings keys', async () => {
+  const workbook = new ExcelJS.Workbook();
+  globalWorksheet(workbook, 'savings', [
+    ['Goal', 'travel', 'Travel'],
+    ['Item', 'travel', null, null, null, 0],
+    ['Goal', 'other-travel', 'Travel', 0],
+    ['Item', 'other-travel', null, null, 'Booking', '-12,50'],
+  ]);
+  globalWorksheet(workbook, 'subscriptions', [
+    ['Paid', 'paid', 1, new Date('2026-03-01T00:00:00Z'), '6,07', '2026-03-02'],
+    ['Paid zero', 'paid', 12, '2026-03-01', 0, '2026-03-02'],
+    ['Trial', 'trial', 3, '2026-03-01', null, null, '2026-03-02'],
+  ]);
+  const data = Buffer.from(await workbook.xlsx.writeBuffer()).toString('base64');
+  const parsed = parseImportTemplate(await loadImportWorkbook(data));
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
+  assert.deepEqual(parsed.years, []);
+  assert.deepEqual(parsed.globals.savings, [
+    { name: 'Travel', targetValue: null, items: [{ name: '', value: 0 }] },
+    { name: 'Travel', targetValue: 0, items: [{ name: 'Booking', value: -12.5 }] },
+  ]);
+  assert.deepEqual(parsed.globals.subscriptions.map(({ priceMinor, startOn }) => [priceMinor, startOn]),
+    [[607, '2026-03-01'], [0, '2026-03-01'], [null, '2026-03-01']]);
+});
+
+test('globals report invalid keys, required fields, prices, dates and URLs at their cells', () => {
+  const workbook = new ExcelJS.Workbook();
+  globalWorksheet(workbook, 'savings', [
+    ['Goal', 'g', 'Goal'],
+    ['Goal', 'g', 'Other goal'],
+    ['Item', 'missing', null, null, 'Item', 15],
+  ]);
+  globalWorksheet(workbook, 'subscriptions', [
+    ['Trial', 'trial', 1, '2026-03-01'],
+    ['Paid without charge', 'paid', 1, '2026-03-01', 10],
+    ['Paid without price', 'paid', 1, '2026-03-01', null, '2026-03-02'],
+    ['Bad price', 'paid', 1, '2026-03-01', '10.990', '2026-03-02'],
+    ['Bad date', 'paid', 1, '2026-02-29', 10, '2026-03-02'],
+    ['Bad URL', 'paid', 1, '2026-03-01', 10, '2026-03-02', null, null, 'ftp://example.test/'],
+  ]);
+  const parsed = parseImportTemplate(workbook);
+  assert.equal(parsed.ok, false);
+  assert.deepEqual(new Set(parsed.errors.map(({ sheet, cell }) => `${sheet}!${cell}`)), new Set([
+    'Savings!B5', 'Savings!B6', 'Subscriptions!G4', 'Subscriptions!F5',
+    'Subscriptions!E6', 'Subscriptions!E7', 'Subscriptions!D8', 'Subscriptions!I9',
+  ]));
+});
+
+test('legacy and current Savings data cannot mix and subscription imports stop at 500 records', () => {
+  const workbook = workbookFrom(templateRows());
+  globalWorksheet(workbook, 'savings', [['Goal', 'g', 'Goal']]);
+  globalWorksheet(workbook, 'subscriptions', Array.from({ length: 501 }, () =>
+    ['Trial', 'trial', 1, '2026-03-01', null, null, '2026-03-02']));
+  const parsed = parseImportTemplate(workbook);
+  assert.equal(parsed.ok, false);
+  assert.ok(parsed.errors.some(({ sheet, cell, message }) =>
+    sheet === 'Subscriptions' && cell === 'A504' && /500 subscriptions/.test(message)));
+  assert.ok(parsed.errors.some(({ sheet, message }) => sheet === 'Savings' && /either/.test(message)));
+});
+
+test('earlier exports accept manually added rows with blank Q and keep ignoring the generated totals', async () => {
+  const title = ['Mopay Export 2 - 2026'];
+  const header = ['Name', ...MONTHS, 'Sum', 'Avg', 'Comment', 'Row type'];
+  const row = (name, type, value) => [name, value, ...Array(14).fill(null), type];
+  const workbook = workbookFrom([
+    title,
+    row('Incomes', 'Section'),
+    header,
+    row('Group: Synthetic', 'Group'),
+    row('Total', 'Entry', 11),
+    row('Manually inserted', null, 2),
+    row('Total', 'Total', 11),
+    ['Added after total', 5],
+    row('Expenses', 'Section'),
+    header,
+    row('Total', 'Total', 0),
+    ['Manually appended', 3],
+  ]);
+  globalWorksheet(workbook, 'savings', [['Goal', 'g', 'Goal']]).getCell('A1').value = 'Mopay Savings 2';
+  globalWorksheet(workbook, 'subscriptions', [
+    ['Trial', 'trial', 1, '2026-03-01', null, null, '2026-03-02'],
+  ]).getCell('A1').value = 'Mopay Subscriptions 2';
+
+  const parsed = parseImportTemplate(workbook);
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
+  assert.deepEqual(parsed.years[0].incomes.map(({ kind, name }) => [kind, name]), [
+    ['group', 'Synthetic'], ['entry', 'Total'], ['entry', 'Manually inserted'], ['entry', 'Added after total'],
+  ]);
+  assert.deepEqual(parsed.years[0].expenses.map(({ name }) => name), ['Manually appended']);
+  assert.equal(parsed.globals.savings[0].name, 'Goal');
+  assert.equal(parsed.globals.subscriptions[0].name, 'Trial');
+});
+
+test('older exports with monthly totals and Sum and Avg columns use the edited monthly values', () => {
+  const header = ['Name', ...MONTHS, 'Sum', 'Avg', 'Comment'];
+  const workbook = workbookFrom([
+    ['Mopay Export - 2026'],
+    ['Incomes', 999, ...zeros.slice(1), 999, 999 / 12],
+    header,
+    ['Salary', 450, ...zeros.slice(1), 999, { formula: 'A1' }, 'Edited'],
+    ['Expenses', 860, ...zeros.slice(1), 860, 860 / 12],
+    header,
+    ['Rent', 842, ...zeros.slice(1), 860, 860, 'Updated'],
+  ]);
+  const parsed = parseImportTemplate(workbook);
+  assert.equal(parsed.ok, true, JSON.stringify(parsed.errors));
+  const [{ incomes, expenses }] = parsed.years;
+  assert.deepEqual(incomes.map(({ name, months, comment }) => [name, months[0], comment]), [['Salary', 450, 'Edited']]);
+  assert.deepEqual(expenses.map(({ name, months, comment }) => [name, months[0], comment]), [['Rent', 842, 'Updated']]);
 });

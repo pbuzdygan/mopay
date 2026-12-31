@@ -1,6 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Api } from '../api';
+import { Api, savingsQueryKey } from '../api';
 import { useAppStore } from '../store';
 import { formatCurrency, formatCurrencyPlain, parseCurrencyInput } from '../utils/currency';
 import { includesSearch, normalizeSearchText } from '../utils/search';
@@ -59,16 +59,14 @@ function goalFigures(goal: SavingsGoal) {
 }
 
 export function SavingsView() {
-  const year = useAppStore((s) => s.year);
   const searchQuery = useAppStore((s) => s.searchQuery);
   const demo = useAppStore((s) => s.demo);
   const openGoalModal = useAppStore((s) => s.openGoalModal);
   const [selectedGoalId, setSelectedGoalId] = useState<number | null>(null);
 
   const savingsQuery = useQuery({
-    queryKey: ['savings', year],
-    queryFn: () => Api.savings.list(year!),
-    enabled: !!year,
+    queryKey: savingsQueryKey,
+    queryFn: Api.savings.list,
   });
 
   const goals = (savingsQuery.data?.goals ?? []) as SavingsGoal[];
@@ -81,24 +79,22 @@ export function SavingsView() {
     );
   }, [goals, normalizedSearch]);
 
-  useEffect(() => {
-    setSelectedGoalId(null);
-  }, [year]);
-
   // The selected goal, or the first visible one (also after removal or filtering).
   const selectedGoal = visibleGoals.find((goal) => goal.id === selectedGoalId) ?? visibleGoals[0] ?? null;
-
-  if (!year) {
-    return <SavingsState message="Select a year to plan your savings goals." />;
-  }
 
   if (savingsQuery.isLoading) {
     return <SavingsState message="Loading your savings goals…" />;
   }
 
+  if (savingsQuery.isError && !savingsQuery.data) {
+    return <SavingsState status message="Savings goals could not be loaded.">
+      <Button onClick={() => void savingsQuery.refetch()}>Retry</Button>
+    </SavingsState>;
+  }
+
   if (!goals.length) {
     return (
-      <SavingsState message="Set up your first goal to start tracking progress. Goals live next to your yearly budget, so you can update them anytime.">
+      <SavingsState message="Set up your first goal to start tracking progress.">
         {!demo && <Button variant="primary" icon="target-arrow" onClick={() => openGoalModal()}>Add goal</Button>}
       </SavingsState>
     );
@@ -124,7 +120,7 @@ export function SavingsView() {
             ))}
           </ul>
         </nav>
-        {selectedGoal && <GoalDetail key={selectedGoal.id} goal={selectedGoal} year={year} />}
+        {selectedGoal && <GoalDetail key={selectedGoal.id} goal={selectedGoal} />}
       </div>
     </div>
   );
@@ -163,7 +159,7 @@ function GoalListItem({ goal, selected, onSelect }: { goal: SavingsGoal; selecte
   );
 }
 
-function GoalDetail({ goal, year }: { goal: SavingsGoal; year: number }) {
+function GoalDetail({ goal }: { goal: SavingsGoal }) {
   const qc = useQueryClient();
   const demo = useAppStore((s) => s.demo);
   const openGoalModal = useAppStore((s) => s.openGoalModal);
@@ -173,7 +169,7 @@ function GoalDetail({ goal, year }: { goal: SavingsGoal; year: number }) {
   const [removeError, setRemoveError] = useState<string | null>(null);
   const { total, target, progress, contributions, withdrawals } = goalFigures(goal);
 
-  const invalidate = () => qc.invalidateQueries({ queryKey: ['savings', year] });
+  const invalidate = () => qc.invalidateQueries({ queryKey: savingsQueryKey });
 
   async function removeGoal() {
     setRemoving(true);
@@ -197,7 +193,7 @@ function GoalDetail({ goal, year }: { goal: SavingsGoal; year: number }) {
       <header className="goals-detail-head">
         <div>
           <h2 id={headingId}>{goal.name}</h2>
-          <p>{target !== null ? `Target ${formatCurrency(target)}` : 'No target'} · {year}</p>
+          {target !== null && <p>Target {formatCurrency(target)}</p>}
         </div>
         {!demo && (
           <div className="goals-detail-actions">

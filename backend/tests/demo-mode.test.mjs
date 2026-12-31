@@ -17,9 +17,19 @@ const backend = path.resolve(import.meta.dirname, '..');
 const key = randomBytes(32).toString('base64');
 process.env.APP_ENC_KEY = key;
 const { seedDemo } = await import('../demoSeed.js');
-const { decryptToNumber } = await import('../encryption.js');
+const { decryptToNumber, encryptNumber } = await import('../encryption.js');
+const { subscriptionToday } = await import('../subscriptions.js');
 const normalPin = '87654321';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+test('subscription dates use Warsaw midnight before and after the spring clock change', () => {
+  for (const [instant, day] of [
+    ['2026-03-28T22:59:59Z', '2026-03-28'],
+    ['2026-03-28T23:00:00Z', '2026-03-29'],
+    ['2026-03-29T21:59:59Z', '2026-03-29'],
+    ['2026-03-29T22:00:00Z', '2026-03-30'],
+  ]) assert.equal(subscriptionToday(new Date(instant)), day);
+});
 
 async function fixture() {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mopay-demo-'));
@@ -63,7 +73,7 @@ async function login(app, pin) {
 }
 const snapshot = file => {
   const db = new Database(file, { readonly: true });
-  try { return Object.fromEntries(['years', 'entries', 'entry_groups', 'savings_goals', 'savings_items', 'entry_tags', 'meta'].map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()])); }
+  try { return Object.fromEntries(['years', 'entries', 'entry_groups', 'savings_goals', 'savings_items', 'entry_tags', 'subscriptions', 'meta'].map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()])); }
   finally { db.close(); }
 };
 
@@ -101,6 +111,9 @@ test('demo lifecycle preserves normal data and PIN; API writes default to denied
     await delay(100);
     assert.equal(webhookCalls, 0, 'Demo PIN failures never call configured security webhooks');
     const demoHeaders = { 'Content-Type': 'application/json', 'X-Mopay-Session': demo.sessionToken };
+    const subscriptions = await fetch(app.origin + '/api/subscriptions', { headers: demoHeaders });
+    assert.equal(subscriptions.status, 200);
+    assert.deepEqual((await subscriptions.json()).subscriptions, []);
     const years = (await (await fetch(app.origin + '/api/years', { headers: demoHeaders })).json()).years;
     assert.equal(years.length, 2);
     for (const type of ['expense', 'income']) {
@@ -112,6 +125,8 @@ test('demo lifecycle preserves normal data and PIN; API writes default to denied
       .map(([, method, route]) => [method.toUpperCase(), route.replace(/:[a-zA-Z]+/g, '1')])
       .filter(([, route]) => !['/api/pin/verify', '/api/pin/logout', '/api/export'].includes(route));
     const seeded = snapshot(config.demoFile);
+    routes.push(['POST', '/api/subscriptions'], ['PATCH', '/api/subscriptions/1'], ['POST', '/api/subscriptions/1/archive'],
+      ['DELETE', '/api/subscriptions/1']);
     for (const [method, route] of routes) {
       const response = await fetch(app.origin + route, { method, headers: demoHeaders, body: '{}' });
       assert.equal(response.status, 403, `${method} ${route}`);
@@ -157,7 +172,7 @@ test('seed retries are atomic, freeze the generation clock and reject key mismat
     completeStartup(config, state);
     assert.deepEqual(db.prepare('SELECT year FROM years ORDER BY year').all().map(r => r.year), [2025, 2026]);
     assert.equal(db.prepare('SELECT COUNT(*) n FROM entry_groups').get().n, 20);
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM savings_goals').get().n, 8);
+    assert.equal(db.prepare('SELECT COUNT(*) n FROM savings_goals').get().n, 4);
     assert.equal(db.prepare('PRAGMA foreign_key_check').all().length, 0);
     const entry = db.prepare('SELECT e.Jan,e.Nov FROM entries e JOIN years y ON y.id=e.year_id WHERE y.year=2026 LIMIT 1').get();
     assert.ok(entry.Jan.startsWith('enc:')); assert.ok(decryptToNumber(entry.Jan) > 0); assert.equal(decryptToNumber(entry.Nov), 0);
@@ -218,6 +233,12 @@ test('key mismatch reset requires a session and confirmation and revokes existin
       body: JSON.stringify({ year: 2020 }),
     });
     assert.equal(seed.status, 200);
+    const subscription = await fetch(app.origin + '/api/subscriptions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Mopay-Session': original.sessionToken },
+      body: JSON.stringify({ name: 'Synthetic subscription', kind: 'paid', cycleMonths: 1, priceMinor: 1299, startOn: '2020-01-01', firstChargeOn: '2020-01-01' }),
+    });
+    assert.equal(subscription.status, 201);
     await app.stop();
 
     app = await start(root, 'false', { APP_ENC_KEY: randomBytes(32).toString('base64') });
@@ -225,6 +246,8 @@ test('key mismatch reset requires a session and confirmation and revokes existin
     const second = await login(app, normalPin);
     assert.equal(first.status, 200);
     assert.equal(second.status, 200);
+    const guarded = await fetch(app.origin + '/api/subscriptions', { headers: { 'X-Mopay-Session': first.sessionToken } });
+    assert.equal(guarded.status, 409);
     const reset = (token, confirm) => fetch(app.origin + '/api/encryption/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...(token && { 'X-Mopay-Session': token }) },
@@ -233,8 +256,10 @@ test('key mismatch reset requires a session and confirmation and revokes existin
     assert.equal((await reset(undefined, true)).status, 401);
     assert.equal((await reset(first.sessionToken, false)).status, 400);
     assert.equal(snapshot(config.normalFile).years.length, 1);
+    assert.equal(snapshot(config.normalFile).subscriptions.length, 1);
     assert.equal((await reset(first.sessionToken, true)).status, 200);
     assert.equal(snapshot(config.normalFile).years.length, 0);
+    assert.equal(snapshot(config.normalFile).subscriptions.length, 0);
     for (const token of [first.sessionToken, second.sessionToken]) {
       const response = await fetch(app.origin + '/api/years', { headers: { 'X-Mopay-Session': token } });
       assert.equal(response.status, 401);
@@ -244,4 +269,38 @@ test('key mismatch reset requires a session and confirmation and revokes existin
     if (app) await app.stop();
     await fs.rm(root, { recursive: true, force: true });
   }
+});
+
+test('startup upgrades an existing yearly Savings database and a restart retains the migrated goals', async () => {
+  const { root, config } = await fixture();
+  await prepare(root);
+  let app;
+  try {
+    const schema = await fs.readFile(path.join(root, 'schema.sql'), 'utf8');
+    const db = new Database(config.normalFile);
+    try {
+      db.pragma('foreign_keys = ON');
+      db.exec(schema.replace(
+        'CREATE TABLE IF NOT EXISTS savings_goals (',
+        'CREATE TABLE IF NOT EXISTS savings_goals (year_id INTEGER NOT NULL REFERENCES years(id),',
+      ));
+      db.exec('INSERT INTO years(id, year) VALUES (10, 2025), (11, 2026)');
+      const addGoal = db.prepare('INSERT INTO savings_goals(id, year_id, name, target_value) VALUES (?, ?, ?, ?)');
+      addGoal.run(4, 10, 'Synthetic goal', null);
+      addGoal.run(8, 11, 'Synthetic goal', encryptNumber(250));
+      db.prepare('INSERT INTO savings_items(id, goal_id, name, value) VALUES (?, ?, ?, ?)').run(17, 8, 'Synthetic withdrawal', encryptNumber(-25));
+    } finally { db.close(); }
+
+    for (let startup = 0; startup < 2; startup += 1) {
+      app = await start(root, 'false');
+      const session = await login(app, normalPin);
+      const response = await fetch(app.origin + '/api/savings', { headers: { 'X-Mopay-Session': session.sessionToken } });
+      assert.equal(response.status, 200);
+      const { goals } = await response.json();
+      assert.deepEqual(goals.map(({ id, targetValue, items }) => [id, targetValue, items.map(item => [item.id, item.value])]),
+        [[4, null, []], [8, 250, [[17, -25]]]]);
+      await app.stop();
+      app = null;
+    }
+  } finally { if (app) await app.stop(); await fs.rm(root, { recursive: true, force: true }); }
 });
