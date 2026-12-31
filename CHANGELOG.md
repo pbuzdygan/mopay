@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.1.1
+
+### Security
+
+- Updated `glob` to 15.0.20 in the backend dependencies and frontend build tooling to address [GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3).
+- Added an XLSX export size check to bound workbook memory use. Large selections can be split into multiple exports.
+
+### Bug Fixes
+
+- XLSX import refreshes the preview and asks for confirmation again when a year, Savings, or Subscriptions selected for replacement has changed.
+
 ## v2.1.0
 
 ### New Features

@@ -110,6 +110,12 @@ export const Api = {
       body: JSON.stringify(selection),
       headers: authHeaders(),
     });
+    if (res.status === 413 && res.headers.get('content-type')?.includes('application/json')) {
+      const body = await res.json();
+      if (body?.error === 'EXPORT_LIMIT_EXCEEDED' && typeof body.message === 'string') {
+        throw new ApiError(body.message, res.status, null, body);
+      }
+    }
     if (!res.ok) throw new Error('Export failed');
     const blob = await res.blob(); const url = URL.createObjectURL(blob); const a = document.createElement('a');
     a.href = url; a.download = 'mopay_export.xlsx'; a.click(); URL.revokeObjectURL(url);
@@ -127,6 +133,6 @@ export const Api = {
   },
   validateImportTemplate: (payload: { name: string; data: string }) =>
     api('/api/import/validate', { method: 'POST', body: JSON.stringify(payload) }),
-  importData: (payload: { name: string; data: string; overwriteYears: number[]; importYears: number[]; collections: Record<WorkbookCollection, CollectionImportMode> }) =>
+  importData: (payload: { name: string; data: string; overwriteYears: number[]; importYears: number[]; collections: Record<WorkbookCollection, CollectionImportMode>; replacementRevisions: Record<string, string> }) =>
     api('/api/import', { method: 'POST', body: JSON.stringify(payload) }),
 };

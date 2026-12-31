@@ -226,6 +226,40 @@ test('malformed and bounded export inputs return 400 without terminating backend
   await assertAlive();
 });
 
+test('oversized ledger and Savings exports return 413 and release the export slot', async () => {
+  const year = 2048;
+  await create('/api/years', { year });
+  const { id: budgetYear } = db.prepare('SELECT id FROM years WHERE year = ?').get(year);
+  const budgetGoal = await create('/api/savings', { name: 'Synthetic export budget' });
+  db.transaction(() => {
+    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000)
+                INSERT INTO entries(type,name,year_id) SELECT 'income', 'Synthetic entry ' || i, ? FROM n`).run(budgetYear);
+    db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<7000)
+                INSERT INTO savings_items(goal_id,value) SELECT ?, 0 FROM n`).run(budgetGoal);
+  })();
+  try {
+    for (const body of [
+      { years: [year], savings: false, subscriptions: false },
+      { years: [], savings: true, subscriptions: false },
+    ]) {
+      const response = await request('/api/export', { method: 'POST', body });
+      assert.equal(response.status, 413);
+      assert.equal(response.headers.get('content-disposition'), null);
+      assert.equal((await response.json()).error, 'EXPORT_LIMIT_EXCEEDED');
+    }
+    const smaller = await request('/api/export', {
+      method: 'POST', body: { years: [2026], savings: false, subscriptions: false },
+    });
+    assert.equal(smaller.status, 200);
+    assert.match(smaller.headers.get('content-disposition'), /mopay_export.xlsx/);
+    await smaller.arrayBuffer();
+    await assertAlive();
+  } finally {
+    assert.equal((await json('/api/savings/' + budgetGoal, { method: 'DELETE' })).status, 200);
+    assert.equal((await json('/api/years', { method: 'DELETE', body: { years: [year] } })).status, 200);
+  }
+});
+
 test('export deduplicates valid years and the XLSX template leaves sample amounts blank', async () => {
   const response = await request('/api/export', { method: 'POST', body: { years: Array(100).fill(2026) } });
   assert.equal(response.status, 200);
@@ -513,11 +547,26 @@ test('normal import, duplicate handling, selection and explicit overwrite remain
   assert.equal(duplicate.status, 400);
   assert.equal(duplicate.body.error, 'OVERWRITE_REQUIRED');
   assert.deepEqual(entrySnapshot(), before);
-  const importedId = before.find(row => row.year_id !== 1).id;
+  const replacement = { ...body, overwriteYears: [2028] };
+  const preview = await json('/api/import/validate', { method: 'POST', body });
+  assert.equal(preview.status, 200);
+  assert.match(preview.body.replacementRevisions[2028], /^[a-f0-9]{64}$/);
+  const missingPreview = await json('/api/import', { method: 'POST', body: replacement });
+  assert.equal(missingPreview.status, 409);
+  assert.equal(missingPreview.body.error, 'IMPORT_PREVIEW_STALE');
+  assert.deepEqual(entrySnapshot(), before);
+  const yearId = db.prepare('SELECT id FROM years WHERE year = 2028').get().id;
+  const importedId = before.find(row => row.year_id === yearId).id;
   assert.equal((await json(`/api/entries/${importedId}`, {
     method: 'PATCH', body: { name: 'Synthetic local edit', Jan: 999 },
   })).status, 200);
-  const overwritten = await json('/api/import', { method: 'POST', body: { ...body, overwriteYears: [2028] } });
+  const edited = entrySnapshot();
+  const stale = await json('/api/import', { method: 'POST', body: { ...replacement, replacementRevisions: preview.body.replacementRevisions } });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.error, 'IMPORT_PREVIEW_STALE');
+  assert.deepEqual(entrySnapshot(), edited);
+  const refreshed = await json('/api/import/validate', { method: 'POST', body });
+  const overwritten = await json('/api/import', { method: 'POST', body: { ...replacement, replacementRevisions: refreshed.body.replacementRevisions } });
   assert.equal(overwritten.status, 200);
   assert.deepEqual(overwritten.body.overwritten, [2028]);
   assert.deepEqual(await semanticEntries(), originalValues);
@@ -786,7 +835,7 @@ test('XLSX restores ledger, Savings and Subscriptions independently and rolls ba
   assert.deepEqual(await getSavings(), savingsBefore);
 
   const overwriteYear = await json('/api/import', {
-    method: 'POST', body: { ...payload, importYears: [year], overwriteYears: [year], collections: {} },
+    method: 'POST', body: { ...payload, importYears: [year], overwriteYears: [year], collections: {}, replacementRevisions: preview.body.replacementRevisions },
   });
   assert.equal(overwriteYear.status, 200, JSON.stringify(overwriteYear.body));
   const incomes = (await json(`/api/entries?type=income&year=${year}`)).body.entries;
@@ -806,7 +855,10 @@ test('XLSX restores ledger, Savings and Subscriptions independently and rolls ba
   assert.deepEqual(await getSavings(), savingsBefore);
   assert.deepEqual(await getSubscriptions(), subsBefore);
 
-  const mixedImport = { ...payload, importYears: [year], collections: { savings: 'replace', subscriptions: 'replace' } };
+  const mixedImport = {
+    ...payload, importYears: [year], collections: { savings: 'replace', subscriptions: 'replace' },
+    replacementRevisions: preview.body.replacementRevisions,
+  };
   db.exec(`CREATE TRIGGER reject_workbook_paid BEFORE INSERT ON subscriptions WHEN NEW.name = 'Workbook paid'
     BEGIN SELECT RAISE(ABORT, 'Synthetic subscription insert failure'); END`);
   try {
@@ -839,9 +891,13 @@ test('XLSX restores ledger, Savings and Subscriptions independently and rolls ba
 
   const savingsRows = () => db.prepare('SELECT * FROM savings_goals ORDER BY sort_index, id').all();
   const subscriptionRows = () => db.prepare('SELECT * FROM subscriptions ORDER BY id').all();
-  const replaceOrAppend = (collections) => json('/api/import', {
-    method: 'POST', body: { ...globalsPayload, importYears: [], collections },
-  });
+  const replaceOrAppend = async (collections) => {
+    const refreshed = await json('/api/import/validate', { method: 'POST', body: globalsPayload });
+    assert.equal(refreshed.status, 200);
+    return json('/api/import', {
+      method: 'POST', body: { ...globalsPayload, importYears: [], collections, replacementRevisions: refreshed.body.replacementRevisions },
+    });
+  };
   const originalGoals = savingsRows();
   const appendSavings = await replaceOrAppend({ savings: 'append', subscriptions: 'replace' });
   assert.equal(appendSavings.status, 200, JSON.stringify(appendSavings.body));
@@ -876,4 +932,64 @@ test('XLSX restores ledger, Savings and Subscriptions independently and rolls ba
   assert.equal(replaceAtCapacity.status, 200, JSON.stringify(replaceAtCapacity.body));
   assert.deepEqual(await getSubscriptions(), subsBefore);
   assert.deepEqual(savingsRows(), beforeCapacityFailure.savings);
+});
+
+test('a change to a selected XLSX replacement aborts the entire import until it is reviewed again', async () => {
+  const year = 2046;
+  await create('/api/years', { year });
+  const entry = await create('/api/entries', { type: 'expense', year, name: 'Synthetic ledger row' });
+  await create('/api/tags', { entryId: entry, month: 'Jan', color: 'none', text: 'Original tag' });
+  const goal = await create('/api/savings', { name: 'Synthetic revision goal' });
+  const item = await create(`/api/savings/${goal}/items`, { name: 'Original item', value: 1 });
+  const workbook = await request('/api/export', { method: 'POST', body: { years: [year] } });
+  assert.equal(workbook.status, 200);
+  const file = { name: 'revision.xlsx', data: Buffer.from(await workbook.arrayBuffer()).toString('base64') };
+  const preview = async () => {
+    const response = await json('/api/import/validate', { method: 'POST', body: file });
+    assert.equal(response.status, 200);
+    return response.body.replacementRevisions;
+  };
+  const replace = (replacementRevisions, overrides = {}) => json('/api/import', { method: 'POST', body: {
+    ...file, overwriteYears: [year], importYears: [year], collections: { savings: 'replace', subscriptions: 'replace' },
+    replacementRevisions, ...overrides,
+  } });
+  const snapshot = () => ({
+    entries: entrySnapshot(), items: savingsSnapshot(),
+    tags: db.prepare('SELECT * FROM entry_tags ORDER BY id').all(),
+    subscriptions: db.prepare('SELECT * FROM subscriptions ORDER BY id').all(),
+  });
+  const assertStale = async (revisions, overrides) => {
+    const before = snapshot();
+    const response = await replace(revisions, overrides);
+    assert.equal(response.status, 409);
+    assert.equal(response.body.error, 'IMPORT_PREVIEW_STALE');
+    assert.deepEqual(snapshot(), before);
+  };
+
+  let revisions = await preview();
+  assert.equal((await replace({ savings: 'invalid' })).status, 400);
+  const edited = new ExcelJS.Workbook();
+  await edited.xlsx.load(Buffer.from(file.data, 'base64'));
+  const sheet = edited.getWorksheet(String(year));
+  sheet.getRows(1, sheet.rowCount).find(row => row.getCell(1).value === 'Synthetic ledger row').getCell(1).value = 'Edited workbook';
+  await assertStale(revisions, { data: Buffer.from(await edited.xlsx.writeBuffer()).toString('base64') });
+
+  assert.equal((await json(`/api/savings/items/${item}`, { method: 'PATCH', body: { name: 'Changed item' } })).status, 200);
+  await assertStale(revisions);
+  revisions = await preview();
+  await create('/api/tags', { entryId: entry, month: 'Jan', color: 'none', text: 'Changed tag' });
+  await assertStale(revisions);
+  revisions = await preview();
+  db.prepare("UPDATE subscriptions SET notes = 'Changed notes' WHERE id = (SELECT MIN(id) FROM subscriptions)").run();
+  await assertStale(revisions);
+  revisions = await preview();
+
+  await create('/api/years', { year: 2047 });
+  const unrelated = await create('/api/entries', { type: 'expense', year: 2047, name: 'Unrelated edit' });
+  const refreshed = await replace(revisions);
+  assert.equal(refreshed.status, 200, JSON.stringify(refreshed.body));
+  assert.deepEqual(refreshed.body.overwritten, [year]);
+  assert.deepEqual(Object.keys(refreshed.body.collections), ['savings', 'subscriptions']);
+  assert.ok(entrySnapshot().some(row => row.id === unrelated));
+  await assertStale(revisions);
 });
