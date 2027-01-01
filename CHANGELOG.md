@@ -7,6 +7,7 @@
 - Individual accounts with password and authenticator sign-in, local MFA QR codes, one-time recovery codes, and secure browser sessions. Users can replace their authenticator and delete their own account and financial data.
 - The instance administrator can create accounts, issue activation codes, block access, end sessions and delete users after confirming their password and MFA. The administrator settings show the last recorded sign-in and recent account activity. Financial screens and exports are available to user accounts.
 - SQLite stores all accounts in one database. Each user has a private ledger covering income, expenses, tags, savings, subscriptions, and XLSX import and export. Account settings include session locking and encryption status. The sign-in form uses the MoPay banner. The recovery-code screen uses a compact text layout.
+- Account sessions are bound to the current tab. Reloading preserves a valid session, and opening MoPay in a fresh tab requires signing in again.
 - Users can trust a browser for seven days after an authenticator code. They still enter their password at sign-in and can forget trusted browsers from Account settings.
 
 - Administrators can issue short-lived recovery codes for a user’s password or authenticator. The host can recover administrators or replace both credentials while keeping the account and its ledger. Using the last backup code at sign-in now opens a short window to replace the authenticator.

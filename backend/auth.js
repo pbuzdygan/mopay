@@ -23,7 +23,7 @@ function readPositiveNumberEnv(key, fallback) {
   return parsed;
 }
 
-export function createSessionAuth({ readToken = parseSessionToken } = {}) {
+export function createSessionAuth({ readToken = parseSessionToken, validateSession = () => true } = {}) {
   const ttlMs = readPositiveNumberEnv('APP_SESSION_TTL_SECONDS', DEFAULT_TTL_SECONDS) * 1000;
   const maxAgeMs = readPositiveNumberEnv('APP_SESSION_MAX_AGE_SECONDS', DEFAULT_TTL_SECONDS) * 1000;
   const maxSessions = readPositiveNumberEnv('APP_SESSION_MAX_ACTIVE', 5000);
@@ -69,6 +69,9 @@ export function createSessionAuth({ readToken = parseSessionToken } = {}) {
     if (session.expiresAt <= Date.now()) {
       sessions.delete(token);
       return { ok: false, error: 'AUTH_EXPIRED', token };
+    }
+    if (!validateSession(req, session)) {
+      return { ok: false, error: 'AUTH_REQUIRED', token: null };
     }
     session.expiresAt = Math.min(Date.now() + ttlMs, session.deadline);
     return { ok: true, token, session };

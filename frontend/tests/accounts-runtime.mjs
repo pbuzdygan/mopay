@@ -49,11 +49,19 @@ test('desktop admin and mobile user activate, sign in with MFA and manage access
     const origin = `http://127.0.0.1:${port}`;
     browser = await chromium.launch();
     const admin = await browser.newPage({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
-    const user = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+    const userContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+    let user = await userContext.newPage();
     const errors = [];
-    for (const page of [admin, user]) {
+    async function monitor(page) {
       await page.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
       page.on('pageerror', error => errors.push(error.message));
+    }
+    await Promise.all([monitor(admin), monitor(user)]);
+
+    async function tabHeaders(page) {
+      const proof = await page.evaluate(() => sessionStorage.getItem('mopay-tab'));
+      assert.match(proof, /^[A-Za-z0-9_-]{43}$/);
+      return { 'X-Mopay-Request': '1', 'X-Mopay-Tab': proof };
     }
 
     async function activate(page, login, code) {
@@ -162,15 +170,25 @@ test('desktop admin and mobile user activate, sign in with MFA and manage access
     assert.ok(trusted.httpOnly && trusted.secure && trusted.sameSite === 'Strict');
     assert.ok(Math.abs(trusted.expires - Date.now() / 1000 - 7 * 86400) < 10);
 
-    await openUserAccount();
-    await user.getByRole('button', { name: 'Lock now' }).click();
+    await user.reload();
+    await ui.section(user, 'Overview').waitFor();
+    await user.close();
+    user = await userContext.newPage();
+    await monitor(user);
+    await user.goto(origin);
+    await user.getByRole('heading', { name: 'Sign in to MoPay' }).waitFor();
+    assert.equal(await ui.section(user, 'Overview').count(), 0);
+    assert.ok((await userContext.cookies()).some(cookie => cookie.name === '__Host-mopay-session'));
+    assert.equal((await user.request.get(origin + '/api/account/session')).status(), 401);
+
     await enterPassword();
     await ui.section(user, 'Overview').waitFor();
     assert.equal(await user.getByLabel('Authenticator or recovery code').count(), 0);
     const [sameTrust] = (await user.context().cookies()).filter(cookie => cookie.name === '__Host-mopay-trusted');
     assert.equal(sameTrust.expires, trusted.expires);
-    const session = await (await user.request.get(origin + '/api/account/session')).json();
-    const userHeaders = { 'X-Mopay-Request': '1', 'X-Mopay-Account': session.id };
+    const userHeaders = await tabHeaders(user);
+    const session = await (await user.request.get(origin + '/api/account/session', { headers: userHeaders })).json();
+    userHeaders['X-Mopay-Account'] = session.id;
     const exportAttempt = await user.request.post(origin + '/api/export', { headers: userHeaders, data: { years: [2024] } });
     assert.equal(exportAttempt.status(), 403);
     assert.equal((await exportAttempt.json()).error, 'REAUTH_REQUIRED');
@@ -228,8 +246,9 @@ test('desktop admin and mobile user activate, sign in with MFA and manage access
     await adminSettings.getByRole('button', { name: 'User management', exact: true }).click();
     const row = admin.locator('.account-list-row').filter({ hasText: 'fixture-user' });
     assert.ok(Date.parse(await row.locator('time').getAttribute('datetime')));
-    const adminSession = await (await admin.request.get(origin + '/api/account/session')).json();
-    const headers = { 'X-Mopay-Request': '1', 'X-Mopay-Account': adminSession.id };
+    const headers = await tabHeaders(admin);
+    const adminSession = await (await admin.request.get(origin + '/api/account/session', { headers })).json();
+    headers['X-Mopay-Account'] = adminSession.id;
     const users = await (await admin.request.get(origin + '/api/account/users', { headers })).json();
     const target = users.users.find(account => account.login === 'fixture-user');
     assert.equal((await admin.request.delete(origin + '/api/account/users/' + target.id, { headers })).status(), 403);

@@ -80,7 +80,15 @@ async function activateLegacy(root, app) {
   });
   assert.equal(verified.status, 200);
   const account = await verified.json();
-  return { ...account, password, headers: { ...accountHeaders, Cookie: verified.headers.get('set-cookie').split(';')[0], 'X-Mopay-Account': account.id } };
+  return {
+    ...account, password,
+    headers: {
+      ...accountHeaders,
+      Cookie: verified.headers.get('set-cookie').split(';')[0],
+      'X-Mopay-Tab': verified.headers.get('x-mopay-tab'),
+      'X-Mopay-Account': account.id,
+    },
+  };
 }
 
 async function recoverSession(app, account) {
@@ -93,7 +101,12 @@ async function recoverSession(app, account) {
     method: 'POST', headers: accountHeaders, body: JSON.stringify({ challenge, code: account.recoveryCodes.shift() }),
   });
   assert.equal(verify.status, 200);
-  return { ...accountHeaders, Cookie: verify.headers.get('set-cookie').split(';')[0], 'X-Mopay-Account': account.id };
+  return {
+    ...accountHeaders,
+    Cookie: verify.headers.get('set-cookie').split(';')[0],
+    'X-Mopay-Tab': verify.headers.get('x-mopay-tab'),
+    'X-Mopay-Account': account.id,
+  };
 }
 
 async function seedLegacy(root, config) {
