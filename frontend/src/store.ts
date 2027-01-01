@@ -86,7 +86,13 @@ const resolveTheme = (mode: ThemeMode): 'light' | 'dark' => (mode === 'system' ?
 const isThemeMode = (value: unknown): value is ThemeMode => value === 'light' || value === 'dark' || value === 'system';
 type ViewMode = 'normal' | 'compact';
 
+export type AccountSession = { id: string; login: string; role: 'admin' | 'user' };
+
 type State = {
+  account: AccountSession | null;
+  setAccount: (account: AccountSession | null) => void;
+  lockError: boolean;
+  setLockError: (active: boolean) => void;
   demo: boolean | null;
   demoPin: string | null;
   setRuntimeMode: (demo: boolean, pin: string | null) => void;
@@ -176,9 +182,26 @@ const initialThemeMode: ThemeMode = isThemeMode(storedThemeMode)
   : load<string>('theme', 'light') === 'dark' ? 'dark' : 'light';
 
 export const useAppStore = create<State>((set, get) => ({
+  account: null,
+  lockError: false,
+  setLockError: (lockError) => set({ lockError }),
+  setAccount: (account) => {
+    get().setPinSession(false);
+    set({
+      account, lockError: false, year: account ? load<number | null>(`account:${account.id}:year`, null) : null, listMonth: null, settingsOpen: false, searchQuery: '',
+      addEntryGroupId: null, removeSelection: new Set(), groupRemoveSelection: new Set(),
+      goalModal: { open: false, goalId: null },
+      migrationNotice: { open: false, message: '' }, keyMismatch: false,
+      modals: { add: false, export: false, import: false, addGroup: false, initiateYear: false, addSubscription: false },
+    });
+    if (account?.role === 'user') {
+      get().setPinSession(true);
+      get().setFinancialReady();
+    }
+  },
   demo: null,
   demoPin: null,
-  setRuntimeMode: (demo, demoPin) => set({ demo, demoPin, year: load<number | null>(demo ? 'demo-year' : 'year', null), listMonth: null }),
+  setRuntimeMode: (demo, demoPin) => set({ demo, demoPin, year: demo ? load<number | null>('demo-year', null) : null, listMonth: null }),
   // D1: always start on Overview ('reports'); the saved tab is kept only for older builds.
   tab: 'reports',
   year: load<number | null>('year', null),
@@ -241,7 +264,9 @@ export const useAppStore = create<State>((set, get) => ({
   clearGridMonthRequest: () => set({ gridMonthRequest: null }),
 
   setYear: (year) => {
-    save(get().demo ? 'demo-year' : 'year', year);
+    const { account, demo } = get();
+    if (account) save(`account:${account.id}:year`, year);
+    else if (demo) save('demo-year', year);
     set((state) => (state.year === year ? { year } : { year, listMonth: null }));
   },
 

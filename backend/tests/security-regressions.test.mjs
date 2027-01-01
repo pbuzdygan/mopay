@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
+import { generateSync } from 'otplib';
 import { once } from 'node:events';
 import { gzipSync } from 'node:zlib';
 import { createSessionAuth } from '../auth.js';
-import { randomBytes, randomInt } from 'node:crypto';
+import { createHash, randomBytes, randomInt } from 'node:crypto';
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import net from 'node:net';
@@ -17,14 +18,17 @@ const require = createRequire(new URL('../package.json', import.meta.url));
 const Database = require('better-sqlite3');
 const ExcelJS = require('exceljs');
 const JSZip = require('jszip');
-let root, child, db, origin, token;
+let root, child, db, origin, token, accountId, accountEnv;
 let logs = '';
 let entryId, targetGroupId, incomeGroupId, otherYearGroupId, goalId;
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 async function request(endpoint, { method = 'GET', body, raw, auth = true } = {}) {
-  const headers = {};
-  if (auth && token) headers['X-Mopay-Session'] = token;
+  const headers = { 'X-Mopay-Request': '1' };
+  if (auth && token) {
+    headers.Cookie = token;
+    headers['X-Mopay-Account'] = accountId;
+  }
   if (body !== undefined || raw !== undefined) headers['Content-Type'] = 'application/json';
   return fetch(origin + endpoint, {
     method, headers,
@@ -115,16 +119,23 @@ export const exportImportTemplateWorkbook = (...args) => workbook('exportImportT
   const port = listener.address().port;
   await new Promise(resolve => listener.close(resolve));
   origin = `http://127.0.0.1:${port}`;
-  const pin = String(randomInt(10000000, 99999999));
+  accountEnv = {
+    PATH: process.env.PATH, NODE_ENV: 'production', PORT: String(port),
+    APP_ACCOUNT_RATE_LIMIT_BURST: '32', APP_ACCOUNT_RATE_LIMIT_PER_MIN: '60',
+    DB_FILE: path.join(root, 'fixture.sqlite'),
+    APP_ENC_KEY: randomBytes(32).toString('base64'),
+  };
+  const existing = new Database(accountEnv.DB_FILE);
+  existing.exec(await fs.readFile(path.join(root, 'schema.sql'), 'utf8'));
+  existing.prepare('INSERT INTO years(year) VALUES (?)').run(1999);
+  existing.close();
+  const claim = execFileSync(process.execPath, ['account-admin.js', 'claim-legacy', 'fixture'], {
+    cwd: root, env: accountEnv, encoding: 'utf8',
+  });
+  const activationCode = claim.match(/hours\): (\S+)/)[1];
   child = spawn(process.execPath, ['server.js'], {
     cwd: root,
-    // Do not inherit local secrets, databases or webhook integrations.
-    env: {
-      PATH: process.env.PATH, NODE_ENV: 'production', PORT: String(port),
-      DB_FILE: path.join(root, 'fixture.sqlite'),
-      APP_PIN: pin, APP_ENC_KEY: randomBytes(32).toString('base64'),
-      APP_PIN_MIN_RESPONSE_MS: '1',
-    },
+    env: accountEnv,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stdout.on('data', data => { logs += data; });
@@ -143,11 +154,22 @@ export const exportImportTemplateWorkbook = (...args) => workbook('exportImportT
     await delay(50);
   }
   assert.ok(ready, 'Loopback fixture becomes ready');
-  const login = await json('/api/pin/verify', { method: 'POST', body: { pin }, auth: false });
-  assert.equal(login.status, 200);
-  token = login.body.sessionToken;
+  const activation = await json('/api/account/activate', {
+    method: 'POST', auth: false,
+    body: { login: 'fixture', activationCode, password: randomBytes(24).toString('base64url') },
+  });
+  assert.equal(activation.status, 200);
+  const verified = await request('/api/account/activate/verify', {
+    method: 'POST', auth: false, body: {
+      challenge: activation.body.challenge, code: generateSync({ secret: activation.body.secret }),
+    },
+  });
+  assert.equal(verified.status, 200);
+  token = verified.headers.get('set-cookie').split(';')[0];
+  accountId = (await verified.json()).id;
   assert.ok(token);
-  db = new Database(path.join(root, 'fixture.sqlite'));
+  db = new Database(accountEnv.DB_FILE);
+  assert.deepEqual((await json('/api/years')).body.years, [1999]);
   await create('/api/years', { year: 2026 });
   await create('/api/years', { year: 2027 });
   const sourceGroupId = await create('/api/entry-groups', { year: 2026, type: 'expense', name: 'Source' });
@@ -201,16 +223,30 @@ test('active sessions expire at the absolute deadline and can all be revoked', (
   assert.equal(auth.authorizeRequest(request(recent)).ok, false);
 });
 
-test('PIN endpoint rejects compressed request bodies and stays healthy', async () => {
-  const response = await fetch(origin + '/api/pin/verify', {
+test('account login rejects compressed request bodies and stays healthy', async () => {
+  const response = await fetch(origin + '/api/account/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
-    body: gzipSync(JSON.stringify({ pin: '0000' })),
+    headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip', 'X-Mopay-Request': '1' },
+    body: gzipSync(JSON.stringify({ login: 'fixture' })),
     signal: AbortSignal.timeout(5000),
   });
   assert.equal(response.status, 415);
   assert.equal((await response.json()).error, 'UNSUPPORTED_ENCODING');
   assert.equal((await request('/health', { auth: false })).status, 200);
+});
+
+test('account sign-in rejects an insecure LAN browser origin before processing credentials', async () => {
+  const response = await fetch(origin + '/api/account/login', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json', 'X-Mopay-Request': '1',
+      Origin: 'http://192.0.2.1:8010',
+    },
+    body: '{',
+  });
+  assert.equal(response.status, 403);
+  assert.equal((await response.json()).error, 'HTTPS_REQUIRED');
+  assert.equal(response.headers.get('set-cookie'), null);
 });
 
 test('malformed and bounded export inputs return 400 without terminating backend', async () => {
@@ -233,9 +269,9 @@ test('oversized ledger and Savings exports return 413 and release the export slo
   const budgetGoal = await create('/api/savings', { name: 'Synthetic export budget' });
   db.transaction(() => {
     db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<3000)
-                INSERT INTO entries(type,name,year_id) SELECT 'income', 'Synthetic entry ' || i, ? FROM n`).run(budgetYear);
+                INSERT INTO entries(owner_id,type,name,year_id) SELECT 'legacy', 'income', 'Synthetic entry ' || i, ? FROM n`).run(budgetYear);
     db.prepare(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<7000)
-                INSERT INTO savings_items(goal_id,value) SELECT ?, 0 FROM n`).run(budgetGoal);
+                INSERT INTO savings_items(owner_id,goal_id,value) SELECT 'legacy', ?, 0 FROM n`).run(budgetGoal);
   })();
   try {
     for (const body of [
@@ -758,7 +794,7 @@ test('browser security headers cover healthy, denied, malformed and static respo
     ['/health', { auth: false }, 200],
     ['/api/meta', { auth: false }, 200],
     ['/api/years', { auth: false }, 401],
-    ['/api/pin/verify', { auth: false, method: 'POST', raw: '{' }, 400],
+    ['/api/account/login', { auth: false, method: 'POST', raw: '{' }, 400],
     ['/', { auth: false }, 200],
     ['/fixture.js', { auth: false }, 200],
     ['/client-side-route', { auth: false }, 200],
@@ -924,8 +960,8 @@ test('XLSX restores ledger, Savings and Subscriptions independently and rolls ba
 
   const limit = globalPreview.body.collections.subscriptions.limit;
   assert.equal(limit, 500);
-  const fillSubscriptions = db.prepare(`INSERT INTO subscriptions (name, kind, cycle_months, start_on, notes, cancelled_on)
-    VALUES ('Archived fixture', 'trial', 1, '2026-01-01', '', '2026-01-02')`);
+  const fillSubscriptions = db.prepare(`INSERT INTO subscriptions (owner_id, name, kind, cycle_months, start_on, notes, cancelled_on)
+    VALUES ('legacy', 'Archived fixture', 'trial', 1, '2026-01-01', '', '2026-01-02')`);
   db.transaction(() => {
     const remaining = limit - subscriptionRows().length;
     for (let i = 0; i < remaining; i += 1) fillSubscriptions.run();
@@ -1002,4 +1038,190 @@ test('a change to a selected XLSX replacement aborts the entire import until it 
   assert.deepEqual(Object.keys(refreshed.body.collections), ['savings', 'subscriptions']);
   assert.ok(entrySnapshot().some(row => row.id === unrelated));
   await assertStale(revisions);
+});
+
+test('account activation, MFA, revocation and XLSX replacement respect the account boundary', async () => {
+  const anonymous = (endpoint, body) => request(endpoint, { method: 'POST', body, auth: false });
+  async function accountCall(session, endpoint, method = 'GET', body, extraHeaders = {}) {
+    const response = await fetch(origin + endpoint, {
+      method,
+      headers: {
+        'X-Mopay-Request': '1', 'X-Mopay-Account': session.id, Cookie: session.cookie,
+        'Content-Type': 'application/json', ...extraHeaders,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, body: await response.json() };
+  }
+  async function activate(login, activationCode) {
+    const password = randomBytes(24).toString('base64url');
+    const start = await anonymous('/api/account/activate', { login, activationCode, password });
+    assert.equal(start.status, 200);
+    const { challenge, secret } = await start.json();
+    const previousCode = generateSync({ secret, epoch: Math.floor(Date.now() / 1000) - 30 });
+    const finish = await anonymous('/api/account/activate/verify', { challenge, code: previousCode });
+    assert.equal(finish.status, 200);
+    const setCookie = finish.headers.get('set-cookie');
+    assert.match(setCookie, /HttpOnly/);
+    assert.match(setCookie, /Secure/);
+    assert.match(setCookie, /SameSite=Strict/);
+    return { ...await finish.json(), cookie: setCookie.split(';')[0], challenge, password, secret };
+  }
+
+  const bootstrap = execFileSync(process.execPath, ['account-admin.js', 'bootstrap', 'operator'], {
+    cwd: root, env: accountEnv, encoding: 'utf8',
+  }).match(/hours\): (\S+)/)[1];
+  const admin = await activate('operator', bootstrap);
+  assert.equal(admin.role, 'admin');
+  assert.equal((await accountCall(admin, '/api/years')).status, 403);
+  const created = await accountCall(admin, '/api/account/users', 'POST', { login: 'other-user' });
+  assert.equal(created.status, 201);
+  const other = await activate('other-user', created.body.activationCode);
+  assert.equal(other.role, 'user');
+  assert.equal((await accountCall(other, '/api/account/users')).status, 403);
+  assert.equal((await accountCall(other, '/api/years', 'GET', undefined, { 'X-Mopay-Account': accountId })).status, 401);
+  assert.equal((await accountCall(other, '/api/years', 'POST', { year: 2091 }, { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
+  assert.deepEqual((await accountCall(other, '/api/years')).body.years, []);
+  assert.equal((await accountCall(other, '/api/years', 'POST', { year: 2026 })).status, 200);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM years WHERE year = 2026').get().count, 2);
+  const ownYear = db.prepare('SELECT id FROM years WHERE owner_id = ? AND year = 2026').get(other.id).id;
+  assert.throws(() => db.prepare(`INSERT INTO entries (owner_id, type, name, year_id, group_id)
+    VALUES (?, 'expense', 'Synthetic invalid link', ?, ?)`).run(other.id, ownYear, targetGroupId), /FOREIGN KEY/);
+  const firstEntries = entrySnapshot();
+  const foreignUpdate = await accountCall(other, `/api/entries/${entryId}`, 'PATCH', { name: 'Cross-account' });
+  assert.equal(foreignUpdate.body.updated, 0);
+  assert.deepEqual(entrySnapshot(), firstEntries);
+  assert.equal((await accountCall(other, '/api/savings', 'POST', { name: 'Disposable savings', targetValue: 25 })).status, 200);
+
+  const firstSavings = (await json('/api/savings')).body.goals;
+  const book = new ExcelJS.Workbook();
+  const savings = book.addWorksheet('Savings');
+  savings.addRow(['Mopay Savings']);
+  savings.addRow([]);
+  savings.addRow(['Row type', 'Goal key', 'Goal name', 'Target', 'Item name', 'Amount']);
+  savings.addRow(['Goal', '1', 'Other account goal', 500]);
+  const upload = { name: 'isolation.xlsx', data: Buffer.from(await book.xlsx.writeBuffer()).toString('base64') };
+  const preview = await accountCall(other, '/api/import/validate', 'POST', upload);
+  assert.equal(preview.status, 200);
+  assert.equal(preview.body.collections.savings.existing, 1);
+  const replacement = await accountCall(other, '/api/import', 'POST', {
+    ...upload, collections: { savings: 'replace', subscriptions: 'skip' },
+    replacementRevisions: preview.body.replacementRevisions,
+  });
+  assert.equal(replacement.status, 200);
+  assert.equal((await accountCall(other, '/api/savings')).body.goals[0].name, 'Other account goal');
+  assert.deepEqual((await json('/api/savings')).body.goals, firstSavings);
+  const download = await fetch(origin + '/api/export', {
+    method: 'POST',
+    headers: {
+      Cookie: other.cookie, 'X-Mopay-Account': other.id, 'X-Mopay-Request': '1',
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ years: [], savings: true, subscriptions: false }),
+  });
+  assert.equal(download.status, 200);
+  const output = new ExcelJS.Workbook();
+  await output.xlsx.load(await download.arrayBuffer());
+  const rows = output.getWorksheet('Savings').getSheetValues().flat(2);
+  assert.ok(rows.includes('Other account goal'));
+  assert.ok(firstSavings.every(goal => !rows.includes(goal.name)));
+
+  const login = await anonymous('/api/account/login', { login: other.login, password: other.password });
+  assert.equal(login.status, 200);
+  assert.equal(login.headers.get('set-cookie'), null);
+  const { challenge } = await login.json();
+  assert.equal((await anonymous('/api/account/login/verify', {
+    challenge, code: generateSync({ secret: other.secret, epoch: Math.floor(Date.now() / 1000) - 30 }),
+  })).status, 401, 'Previously consumed TOTP time step is rejected');
+  const loginFinish = await anonymous('/api/account/login/verify', { challenge, code: other.recoveryCodes[0] });
+  assert.equal(loginFinish.status, 200);
+  const secondSession = { ...other, cookie: loginFinish.headers.get('set-cookie').split(';')[0] };
+  assert.equal((await accountCall(admin, `/api/account/users/${other.id}/access`, 'POST', { action: 'block' })).status, 200);
+  assert.equal((await accountCall(other, '/api/years')).status, 401);
+  assert.equal((await accountCall(secondSession, '/api/years')).status, 401);
+  assert.equal((await accountCall(admin, `/api/account/users/${other.id}/access`, 'POST', { action: 'unblock' })).status, 200);
+  assert.equal((await accountCall(other, '/api/years')).status, 401);
+
+  const next = await anonymous('/api/account/login', { login: other.login, password: other.password });
+  assert.equal(next.status, 200);
+  const nextChallenge = (await next.json()).challenge;
+  assert.equal((await anonymous('/api/account/login/verify', {
+    challenge: nextChallenge, code: other.recoveryCodes[0],
+  })).status, 401, 'Consumed recovery codes cannot be reused');
+  const finalLogin = await anonymous('/api/account/login/verify', { challenge: nextChallenge, code: other.recoveryCodes[1] });
+  assert.equal(finalLogin.status, 200);
+  const lastSession = { ...other, cookie: finalLogin.headers.get('set-cookie').split(';')[0] };
+  assert.equal((await accountCall(lastSession, '/api/account/session', 'DELETE', { confirm: other.login })).status, 403);
+  assert.equal((await accountCall(lastSession, '/api/account/reauthenticate', 'POST', {
+    password: other.password, code: other.recoveryCodes[2],
+  })).status, 200);
+  assert.equal((await accountCall(lastSession, '/api/account/session', 'DELETE', { confirm: other.login })).status, 200);
+  assert.equal((await accountCall(lastSession, '/api/years')).status, 401);
+  assert.equal(db.prepare('SELECT 1 FROM ledger_owners WHERE id = ?').get(other.id), undefined);
+  assert.equal(db.prepare('SELECT 1 FROM accounts WHERE id = ?').get(other.id), undefined);
+  assert.equal(db.prepare('SELECT 1 FROM savings_goals WHERE owner_id = ?').get(other.id), undefined);
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM years WHERE year = 2026').get().count, 1);
+  assert.equal((await json('/api/years')).status, 200);
+});
+
+test('host recovery preserves the account and ledger, and the last backup code grants MFA replacement only', async () => {
+  const post = (path, body, session) => fetch(origin + '/api/account' + path, {
+    method: 'POST',
+    headers: {
+      'X-Mopay-Request': '1', 'Content-Type': 'application/json',
+      ...(session && { Cookie: session.cookie, 'X-Mopay-Account': session.id }),
+    },
+    body: JSON.stringify(body),
+  });
+  const issue = (login, mode) => execFileSync(process.execPath, ['account-admin.js', 'recover-account', login, mode], {
+    cwd: root, env: accountEnv, encoding: 'utf8',
+  }).match(/minutes\): (\S+)/)[1];
+  const password = randomBytes(24).toString('base64url');
+  const staleCode = issue('fixture', 'full');
+  const full = issue('fixture', 'full');
+  const fullInput = { login: 'fixture', mode: 'full', recoveryCode: full, password };
+  assert.equal((await json('/api/years')).status, 401, 'Host recovery invalidates existing sessions in the running process');
+  assert.equal((await post('/recover', { ...fullInput, recoveryCode: staleCode })).status, 401);
+  const started = await post('/recover', fullInput);
+  assert.equal(started.status, 200);
+  const { challenge, secret } = await started.json();
+  const completed = await post('/recover/verify', {
+    challenge, code: generateSync({ secret, epoch: Math.floor(Date.now() / 1000) - 30 }),
+  });
+  assert.equal(completed.status, 200);
+  const recovered = await completed.json();
+  assert.equal(recovered.id, accountId);
+  assert.equal(recovered.recoveryCodes.length, 10);
+  const newPassword = randomBytes(24).toString('base64url');
+  const expiredCode = issue('fixture', 'password');
+  db.prepare('UPDATE account_recovery_requests SET expires_at = 0 WHERE account_id = ?').run(accountId);
+  const reset = recoveryCode => post('/recover', { login: 'fixture', mode: 'password', recoveryCode, password: newPassword });
+  assert.equal((await reset(expiredCode)).status, 401);
+  const passwordCode = issue('fixture', 'password');
+  const next = await reset(passwordCode);
+  assert.equal(next.status, 200);
+  const nextChallenge = (await next.json()).challenge;
+  const changed = await post('/recover/verify', { challenge: nextChallenge, code: generateSync({ secret }) });
+  assert.equal(changed.status, 200);
+  assert.deepEqual((await changed.json()).recoveryCodes, []);
+  const replay = await reset(passwordCode);
+  assert.equal(replay.status, 401);
+  const codeHash = createHash('sha256').update(recovered.recoveryCodes[0]).digest('hex');
+  db.prepare('DELETE FROM account_recovery_codes WHERE account_id = ? AND code_hash != ?').run(accountId, codeHash);
+  const login = await post('/login', { login: 'fixture', password: newPassword });
+  assert.equal(login.status, 200);
+  const signedIn = await post('/login/verify', {
+    challenge: (await login.json()).challenge, code: recovered.recoveryCodes[0],
+  });
+  assert.equal(signedIn.status, 200);
+  token = signedIn.headers.get('set-cookie').split(';')[0];
+  const session = { id: accountId, cookie: token };
+  assert.ok((await json('/api/years')).body.years.includes(1999));
+  assert.equal((await post('/password', { password }, session)).status, 403);
+  const replacement = await post('/mfa', {}, session);
+  assert.equal(replacement.status, 200, 'The last backup code unlocks authenticator replacement');
+  const setup = await replacement.json();
+  assert.equal((await post('/mfa/verify', {
+    challenge: setup.challenge, code: generateSync({ secret: setup.secret }),
+  }, session)).status, 200);
 });

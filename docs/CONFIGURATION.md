@@ -13,7 +13,7 @@ This is the environment-variable reference for basic setup, release metadata and
 | `PUID` | `1000` | Docker runtime user ID and `/data` owner; see [storage ownership](#storage-ownership-uidgid). |
 | `PGID` | `1000` | Docker runtime primary group ID and `/data` group owner. |
 | `APP_DEMO` | `false` (also when omitted/empty) | Set `true` for a separate read-only demo; see [demo mode](#demo-mode). |
-| `APP_PIN` | Required in normal mode, 4–8 digits | PIN used to unlock the application and obtain an API session. |
+| Accounts | [Initialize accounts on the host](ACCOUNTS.md) | Normal-mode sign-in uses a password and an authenticator code. |
 | `APP_ENC_KEY` | Required | Base64-encoded 32-byte encryption key, optionally prefixed with `base64:`. Keep the key securely for the existing database; see [key generation](../README.md#generate-your-app_enc_key). |
 | `NODE_ENV` | `production` in the runtime image | Node.js execution environment. |
 | `VITE_API_BASE` | Empty, frontend build | Uses the same browser origin by default. A cross-origin value is blocked by the served UI's CSP; use a same-origin reverse proxy as described in [browser security headers](SECURITY.md#browser-security-headers). |
@@ -34,11 +34,11 @@ Demo uses `/data/mopay.demo.sqlite`, separate from the normal `/data/mopay.sqlit
 
 On the first demo startup, Mopay generates Expenses and Incomes for the current and previous year, with groups, monthly values, comments and tags. It also creates a shared set of Savings goals and contributions. These years stay fixed across subsequent demo restarts, including New Year. No real records are copied. Repeated starts with `true` reuse the same generation without duplicating examples.
 
-The public **demo PIN is `1234`**, shown on the login screen and in a demo startup message. It is only a public access code for sample data. `APP_PIN` is ignored in demo and remains required in normal mode. `APP_ENC_KEY` is required in both modes: keep your existing key when switching modes; a demo key mismatch stops startup instead of clearing data.
+The public **demo PIN is `1234`**, shown on the login screen and in a demo startup message. It is only a public access code for sample data. The demo code is fixed. Normal mode uses individual accounts. `APP_ENC_KEY` is required in both modes: keep your existing key when switching modes; a demo key mismatch stops startup instead of clearing data.
 
 The UI displays **Demo mode — Sample data — read only**. Navigation, both years, filtering, group collapse, reports, details, local appearance settings and XLSX export remain available. Financial creation/editing/deletion, reordering, tags, imports and encryption reset are blocked in the backend and unavailable in the UI. PIN protection/rate limits and security logging remain active; configured security webhooks are disabled in demo.
 
-To return to your normal data, set `APP_DEMO=false` or remove it, then recreate the container. The normal database and its PIN were not changed by demo. Demo files remain on disk. Application assets can load offline, but mode confirmation requires a connection; use Retry after reconnecting. After a successful normal startup, enabling `true` again refreshes only the owned demo records in one transaction. An actual successful normal startup must occur between activations: edits to configuration that are never applied cannot be observed.
+To return to your normal data, set `APP_DEMO=false` or remove it, then recreate the container. The demo uses separate storage from normal accounts and their ledgers. Demo files remain on disk. Application assets can load offline, but mode confirmation requires a connection; use Retry after reconnecting. After a successful normal startup, enabling `true` again refreshes only the owned demo records in one transaction. An actual successful normal startup must occur between activations: edits to configuration that are never applied cannot be observed.
 
 Mopay rejects malformed values (use lowercase `true`/`false`), unsafe/aliased paths, unowned existing demo databases and corrupt activation metadata. Never replace an existing non-demo file to resolve a collision; use a separate database directory/name. Keep database and companion state together in backups. Interrupted generation can retry safely; missing active demo files or inconsistent state fail visibly rather than silently resetting. Run one Mopay process per storage set.
 
@@ -53,7 +53,7 @@ Starting with v1.6.2, set `PUID` and `PGID` in your Compose service's `environme
       - PUID=2000
       - PGID=3000
       - DB_FILE=/data/mopay.sqlite
-      # Keep your existing APP_PIN and APP_ENC_KEY settings.
+      # Keep your existing APP_ENC_KEY setting.
 ```
 
 Omitted or empty values independently default to `1000`. Both IDs must be decimal integers from `1` to `2147483647`, without leading zeros. UID/GID `0` is rejected; Mopay never runs as root. You can find the desired host IDs with `id -u` and `id -g`. Numeric IDs do not need matching named accounts inside the container.
@@ -71,17 +71,22 @@ Use your selected IDs and your actual data directory. For custom `DB_FILE` locat
 
 Before changing an existing deployment's IDs, stop Mopay and back up its database. To revert, restore the previous `PUID`/`PGID` (or omit them for `1000:1000`) and restart; normal root startup repairs `/data` ownership again. If using an explicit non-root `user`, restore that setting and host ownership together. Keep the database and its encryption key unchanged.
 
-## Security environment variables (v1.5.3+)
+## Security environment variables
 
-Mopay now protects backend API endpoints with a PIN session token (`X-Mopay-Session`).
-Below variables let you tune security behavior.
+Normal mode uses [account sessions](ACCOUNTS.md). Demo mode uses a PIN session token (`X-Mopay-Session`). Both modes use the session limits below.
 
 - `APP_SESSION_TTL_SECONDS` (default: `43200`)
-  - PIN session idle timeout (sliding expiration in seconds).
+  - Session idle timeout (sliding expiration in seconds).
 - `APP_SESSION_MAX_AGE_SECONDS` (default: `43200`)
-  - Absolute lifetime of a PIN session, regardless of activity.
+  - Absolute lifetime of a session, regardless of activity.
 - `APP_SESSION_MAX_ACTIVE` (default: `5000`)
   - Max number of in-memory active sessions before oldest entries are evicted.
+
+### Sign-in attempt limits
+
+Normal mode uses the `APP_ACCOUNT_` prefix for `RATE_LIMIT_PER_MIN` (30), `RATE_LIMIT_BURST` (12), `RATE_LIMIT_BURST_WINDOW_MS` (10000), `LOCK_THRESHOLD` (6), `LOCK_BASE_MS` (120000), `LOCK_MAX_MS` (1800000), and `MAX_TRACKED_IPS` (10000). The server applies these limits per login and per source IP.
+
+The following `APP_PIN_` settings apply to the demo.
 
 - `APP_PIN_RATE_LIMIT_PER_MIN` (default: `12`)
   - Max PIN verify attempts per IP per minute.
@@ -102,21 +107,23 @@ Below variables let you tune security behavior.
   - Max number of concurrent PIN hash checks. Additional requests receive `429` and can retry.
 - `APP_PIN_MAX_TRACKED_IPS` (default: `10000`)
   - Max number of IP entries retained by the PIN rate limiter and alert tracker.
+### Proxy and security alerts
+
 - `APP_TRUST_PROXY` (default: empty)
   - Number of trusted reverse-proxy hops. Set `1` when Mopay is reached through one Nginx Proxy Manager hop.
   - Leave empty when Mopay is accessed directly. Mopay does not add or configure a proxy container.
 
 - `CORS_ALLOWED_ORIGINS` (default: empty)
-  - Optional comma-separated allowlist for cross-origin API calls.
+  - Optional comma-separated allowlist for cross-origin demo API calls.
   - Example: `https://mopay.example.com,https://admin.example.com`
   - If empty, Mopay does not enable cross-origin API access.
 
 - `SECURITY_WEBHOOK_URL` (default: empty)
   - Optional operator-configured HTTPS endpoint. Requests time out after five seconds, reject redirects and include the source IP. Configure only a trusted recipient.
-- `SECURITY_ALERT_PIN_FAIL_THRESHOLD` (default: `20`)
-  - Failed PIN events required to trigger alert.
-- `SECURITY_ALERT_PIN_FAIL_WINDOW_MS` (default: `600000`)
-  - Time window for counting failed PIN events.
+- `SECURITY_ALERT_AUTH_FAIL_THRESHOLD` (default: `20`)
+  - Failed authentication events required to trigger alert.
+- `SECURITY_ALERT_AUTH_FAIL_WINDOW_MS` (default: `600000`)
+  - Time window for counting failed authentication events.
 - `SECURITY_ALERT_COOLDOWN_MS` (default: `900000`)
   - Minimum interval between repeated alerts for the same source.
 

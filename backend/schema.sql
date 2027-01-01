@@ -1,3 +1,4 @@
+-- Legacy single-owner schema used only to prepare pre-2.2 databases for migration.
 CREATE TABLE IF NOT EXISTS years (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   year INTEGER UNIQUE NOT NULL

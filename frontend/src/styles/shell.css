@@ -132,7 +132,6 @@
   padding-top: var(--sp-8);
   border-top: 1px solid var(--border);
 }
-.sidebar-theme { margin: 6px 10px 0; }
 .sidebar-version {
   display: flex;
   align-items: center;
@@ -234,3 +233,21 @@ a.sidebar-version.is-update:hover { text-decoration: underline; }
   font-size: var(--fs-small);
 }
 .app-desktop-header .demo-banner span { color: var(--text-2); }
+
+.sidebar-account {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-8);
+  padding: var(--sp-8) 10px;
+  overflow-wrap: anywhere;
+}
+
+.sidebar-account .ui-icon { flex: none; }
+
+.sidebar-session-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-4);
+}
+
+.sidebar-session-actions .sidebar-item { justify-content: center; }

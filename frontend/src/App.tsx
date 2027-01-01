@@ -1,7 +1,10 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { useQueryClient } from '@tanstack/react-query';
 import { useAppStore } from "./store";
-import { Api } from "./api";
+import { Api, ApiError } from "./api";
+import { AccountAccess } from "./components/account/AccountAccess";
+import { AccountAdministration, publishAccountChange } from "./components/account/AccountSettings";
+import { type AccountSession } from "./store";
 
 // komponenty
 import { MobileTopBar } from "./components/mobile/MobileTopBar";
@@ -40,6 +43,8 @@ export default function App() {
   const themeMode = useAppStore((s) => s.themeMode);
   const narrow = useNarrow();
   const demo = useAppStore((s) => s.demo);
+  const account = useAppStore((s) => s.account);
+  const lockError = useAppStore((s) => s.lockError);
   const pinSession = useAppStore((s) => s.pinSession);
   const financialReady = useAppStore((s) => s.financialReady);
   const qc = useQueryClient();
@@ -60,7 +65,7 @@ export default function App() {
       }
       const store = useAppStore.getState();
       // Resolve the cached session before choosing between the PIN and the app.
-      if (sessionStorage.getItem('pin-ok') === '1' && sessionStorage.getItem('pin-token')) {
+      if (meta.demo && sessionStorage.getItem('pin-ok') === '1' && sessionStorage.getItem('pin-token')) {
         try {
           const years = await Api.years.list();
           if (cancelled) return;
@@ -73,6 +78,19 @@ export default function App() {
           sessionStorage.removeItem('pin-ok');
           sessionStorage.removeItem('pin-token');
           store.setPinSession(false);
+        }
+      }
+      if (!meta.demo) {
+        sessionStorage.removeItem('pin-ok');
+        sessionStorage.removeItem('pin-token');
+        try {
+          const restored = await Api.account.session();
+          if (cancelled) return;
+          store.setAccount(restored);
+        } catch (error) {
+          if (cancelled) return;
+          if (!(error instanceof ApiError) || ![401, 503].includes(error.status)) throw error;
+          store.setAccount(null);
         }
       }
       store.setAppVersion(meta.version ?? null);
@@ -89,6 +107,24 @@ export default function App() {
   const setKeyMismatch = useAppStore((s) => s.setKeyMismatch);
 
   useShellEffects();
+
+  useEffect(() => {
+    const changed = (event: StorageEvent) => {
+      if (event.key === 'mopay-account-changed' && useAppStore.getState().demo === false) window.location.reload();
+    };
+    window.addEventListener('storage', changed);
+    return () => window.removeEventListener('storage', changed);
+  }, []);
+
+  useEffect(() => {
+    if (demo === false && !account) qc.clear();
+  }, [demo, account, qc]);
+
+  function signedIn(session: AccountSession) {
+    qc.clear();
+    useAppStore.getState().setAccount({ id: session.id, login: session.login, role: session.role });
+    publishAccountChange();
+  }
 
   // THEME TRANSITION
   useEffect(() => {
@@ -119,10 +155,11 @@ export default function App() {
   }, [viewMode]);
 
   useEffect(() => {
-    if (demo === null) return;
+    if (demo === null || !pinSession) return;
     (async () => {
       try {
         const status = await Api.encryption.status();
+        if (useAppStore.getState().account?.id !== account?.id || !useAppStore.getState().pinSession) return;
         setKeyMismatch(Boolean(status?.keyMismatch));
         if (status?.keyMismatch) {
           setMigrationNotice(false);
@@ -135,7 +172,7 @@ export default function App() {
         // ignore errors – app can still function
       }
     })();
-  }, [demo, setMigrationNotice, setKeyMismatch]);
+  }, [demo, account?.id, pinSession, setMigrationNotice, setKeyMismatch]);
 
   if (demo === null) return !runtimeError && !slowStart ? null : <main className="ui-status-page">
     <div className="ui-status-card" role="status">
@@ -148,6 +185,9 @@ export default function App() {
     </div>
   </main>;
 
+  if (!demo && !account) return <AccountAccess onSignedIn={signedIn} />;
+  if (account?.role === 'admin') return <AccountAdministration />;
+
   const demoBanner = demo && (
     <div className="demo-banner" role="status"><strong>Demo mode</strong><span>Sample data — read only</span></div>
   );
@@ -157,7 +197,7 @@ export default function App() {
   return (
     <>
       <ReleaseStatusProvider />
-      <PinGuard />
+      {demo && <PinGuard />}
       {pinSession && (
         <div className="app-shell">
           {!narrow && <Sidebar />}
@@ -170,6 +210,7 @@ export default function App() {
             )}
             <main className="app-main">
               <div className="app-container">
+                {lockError && <Callout tone="danger" role="alert">Could not end the session. Check your connection and try again.</Callout>}
                 {!narrow && (
                   <div className="app-desktop-header">
                     {demoBanner}

@@ -3,8 +3,9 @@ import { test } from 'node:test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { generateSync } from 'otplib';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:http';
@@ -19,7 +20,6 @@ process.env.APP_ENC_KEY = key;
 const { seedDemo } = await import('../demoSeed.js');
 const { decryptToNumber, encryptNumber } = await import('../encryption.js');
 const { subscriptionToday } = await import('../subscriptions.js');
-const normalPin = '87654321';
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 test('subscription dates use Warsaw midnight before and after the spring clock change', () => {
@@ -43,7 +43,7 @@ async function fixture() {
 }
 
 async function start(root, demo, extra = {}) {
-  const child = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, DB_FILE: path.join(root, 'mopay.sqlite'), APP_DEMO: demo, APP_PIN: normalPin, APP_ENC_KEY: key, PORT: '0', SECURITY_WEBHOOK_URL: '', ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, DB_FILE: path.join(root, 'mopay.sqlite'), APP_DEMO: demo, APP_ENC_KEY: key, PORT: '0', SECURITY_WEBHOOK_URL: '', ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
   // PORT=0 is accepted; report the ephemeral address in the isolated copy only.
   let output = '';
   child.stdout.on('data', chunk => { output += chunk; });
@@ -54,7 +54,7 @@ async function start(root, demo, extra = {}) {
   // longer wait only matters for a slow successful start.
   const deadline = Date.now() + 15000;
   while (Date.now() < deadline && child.exitCode === null) {
-    const match = output.match(/Fixture port: (\d+)/);
+    const match = output.match(/Mopay app listening on :(\d+)/);
     if (match) return { child, stop, origin: `http://127.0.0.1:${match[1]}`, output: () => output };
     await delay(20);
   }
@@ -62,13 +62,49 @@ async function start(root, demo, extra = {}) {
   throw new Error(`Fixture startup failed: ${output}`);
 }
 
-async function prepare(root) {
-  const file = path.join(root, 'server.js');
-  const source = await fs.readFile(file, 'utf8');
-  await fs.writeFile(file, source.replace("app.listen(PORT, '127.0.0.1',", "const fixtureServer = app.listen(PORT, '127.0.0.1',").replace("console.log('Mopay app listening on :' + PORT);", "console.log('Fixture port: ' + fixtureServer.address().port);"));
+const accountHeaders = { 'Content-Type': 'application/json', 'X-Mopay-Request': '1' };
+
+async function activateLegacy(root, app) {
+  const output = execFileSync(process.execPath, ['account-admin.js', 'claim-legacy', 'fixture'], {
+    cwd: root, env: { ...process.env, DB_FILE: path.join(root, 'mopay.sqlite'), APP_DEMO: 'false' }, encoding: 'utf8',
+  });
+  const activationCode = output.match(/hours\): (\S+)/)[1];
+  const password = randomBytes(24).toString('base64url');
+  const response = await fetch(app.origin + '/api/account/activate', {
+    method: 'POST', headers: accountHeaders, body: JSON.stringify({ login: 'fixture', activationCode, password }),
+  });
+  assert.equal(response.status, 200);
+  const { challenge, secret } = await response.json();
+  const verified = await fetch(app.origin + '/api/account/activate/verify', {
+    method: 'POST', headers: accountHeaders, body: JSON.stringify({ challenge, code: generateSync({ secret }) }),
+  });
+  assert.equal(verified.status, 200);
+  const account = await verified.json();
+  return { ...account, password, headers: { ...accountHeaders, Cookie: verified.headers.get('set-cookie').split(';')[0], 'X-Mopay-Account': account.id } };
 }
+
+async function recoverSession(app, account) {
+  const response = await fetch(app.origin + '/api/account/login', {
+    method: 'POST', headers: accountHeaders, body: JSON.stringify({ login: account.login, password: account.password }),
+  });
+  assert.equal(response.status, 200);
+  const { challenge } = await response.json();
+  const verify = await fetch(app.origin + '/api/account/login/verify', {
+    method: 'POST', headers: accountHeaders, body: JSON.stringify({ challenge, code: account.recoveryCodes.shift() }),
+  });
+  assert.equal(verify.status, 200);
+  return { ...accountHeaders, Cookie: verify.headers.get('set-cookie').split(';')[0], 'X-Mopay-Account': account.id };
+}
+
+async function seedLegacy(root, config) {
+  const database = new Database(config.normalFile);
+  database.exec(await fs.readFile(path.join(root, 'schema.sql'), 'utf8'));
+  database.prepare('INSERT INTO years(year) VALUES (?)').run(2020);
+  database.close();
+}
+
 async function login(app, pin) {
-  const res = await fetch(app.origin + '/api/pin/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ pin }) });
+  const res = await fetch(app.origin + '/api/pin/verify', { method: 'POST', headers: accountHeaders, body: JSON.stringify({ pin }) });
   return { status: res.status, ...(await res.json()) };
 }
 const snapshot = file => {
@@ -86,19 +122,19 @@ test('demo configuration defaults, filenames and invalid inputs', () => {
   }
 });
 
-test('demo lifecycle preserves normal data and PIN; API writes default to denied', async () => {
+test('demo lifecycle preserves normal account data; API writes default to denied', async () => {
   const { root, config } = await fixture();
-  await prepare(root);
   let app;
   let webhookCalls = 0;
   const webhook = createServer((_req, res) => { webhookCalls++; res.end(); });
   webhook.listen(0, '127.0.0.1');
   await once(webhook, 'listening');
   try {
+    await seedLegacy(root, config);
     app = await start(root, 'false');
-    const normal = await login(app, normalPin);
-    const headers = { 'Content-Type': 'application/json', 'X-Mopay-Session': normal.sessionToken };
-    assert.equal((await fetch(app.origin + '/api/years', { method: 'POST', headers, body: JSON.stringify({ year: 2020 }) })).status, 200);
+    const normal = await activateLegacy(root, app);
+    const { headers } = normal;
+    assert.equal((await fetch(app.origin + '/api/years', { headers })).status, 200);
     await app.stop();
     const before = snapshot(config.normalFile);
     await assert.rejects(fs.access(config.stateFile));
@@ -120,7 +156,7 @@ test('demo lifecycle preserves normal data and PIN; API writes default to denied
       const entries = (await (await fetch(`${app.origin}/api/entries?type=${type}&year=${years[1]}`, { headers: demoHeaders })).json()).entries;
       assert.ok(entries.length > 6);
     }
-    const source = await fs.readFile(path.join(root, 'server.js'), 'utf8');
+    const source = await fs.readFile(path.join(root, 'financeRoutes.js'), 'utf8');
     const routes = [...source.matchAll(/app\.(post|patch|delete|put)\('([^']+)'/g)]
       .map(([, method, route]) => [method.toUpperCase(), route.replace(/:[a-zA-Z]+/g, '1')])
       .filter(([, route]) => !['/api/pin/verify', '/api/pin/logout', '/api/export'].includes(route));
@@ -145,7 +181,8 @@ test('demo lifecycle preserves normal data and PIN; API writes default to denied
     app = await start(root, '');
     assert.equal(readState(config.stateFile).phase, 'inactive');
     assert.equal((await login(app, '1234')).status, 401);
-    assert.equal((await login(app, normalPin)).status, 200);
+    const restored = await recoverSession(app, normal);
+    assert.equal((await fetch(app.origin + '/api/years', { headers: restored })).status, 200);
     assert.deepEqual(snapshot(config.normalFile), before);
     const normalMeta = await (await fetch(app.origin + '/api/meta')).json();
     assert.equal(normalMeta.demo, false); assert.equal('demoPin' in normalMeta, false);
@@ -192,7 +229,6 @@ test('seed retries are atomic, freeze the generation clock and reject key mismat
 
 test('unowned database, aliases, corrupt state and failed normal startup fail safely', async () => {
   const { root, config } = await fixture();
-  await prepare(root);
   let app;
   try {
     const db = new Database(config.normalFile); db.exec('CREATE TABLE private_data(value TEXT)'); db.close();
@@ -208,7 +244,7 @@ test('unowned database, aliases, corrupt state and failed normal startup fail sa
     await fs.unlink(config.demoFile);
     app = await start(root, 'true'); await app.stop();
     const active = readState(config.stateFile);
-    await assert.rejects(start(root, 'false', { APP_PIN: '' }), /APP_PIN must/);
+    await assert.rejects(start(root, 'false', { APP_ENC_KEY: '' }), /APP_ENC_KEY/);
     assert.equal(readState(config.stateFile).phase, 'active');
     await assert.rejects(start(root, 'false', { DB_FILE: config.demoFile }), /points to a demo/);
     await assert.rejects(start(root, 'true', { APP_ENC_KEY: randomBytes(32).toString('base64') }), /key mismatch/);
@@ -220,51 +256,33 @@ test('unowned database, aliases, corrupt state and failed normal startup fail sa
   } finally { if (app) await app.stop(); await fs.rm(root, { recursive: true, force: true }); }
 });
 
-test('key mismatch reset requires a session and confirmation and revokes existing sessions', async () => {
+test('wrong encryption key blocks account login and cannot wipe existing data', async () => {
   const { root, config } = await fixture();
-  await prepare(root);
   let app;
   try {
+    await seedLegacy(root, config);
     app = await start(root, 'false');
-    const original = await login(app, normalPin);
-    const seed = await fetch(app.origin + '/api/years', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Mopay-Session': original.sessionToken },
-      body: JSON.stringify({ year: 2020 }),
-    });
-    assert.equal(seed.status, 200);
-    const subscription = await fetch(app.origin + '/api/subscriptions', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Mopay-Session': original.sessionToken },
-      body: JSON.stringify({ name: 'Synthetic subscription', kind: 'paid', cycleMonths: 1, priceMinor: 1299, startOn: '2020-01-01', firstChargeOn: '2020-01-01' }),
-    });
-    assert.equal(subscription.status, 201);
+    const account = await activateLegacy(root, app);
+    assert.equal((await fetch(app.origin + '/api/years', { headers: account.headers })).status, 200);
+    const before = snapshot(config.normalFile);
     await app.stop();
 
     app = await start(root, 'false', { APP_ENC_KEY: randomBytes(32).toString('base64') });
-    const first = await login(app, normalPin);
-    const second = await login(app, normalPin);
-    assert.equal(first.status, 200);
-    assert.equal(second.status, 200);
-    const guarded = await fetch(app.origin + '/api/subscriptions', { headers: { 'X-Mopay-Session': first.sessionToken } });
-    assert.equal(guarded.status, 409);
-    const reset = (token, confirm) => fetch(app.origin + '/api/encryption/reset', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(token && { 'X-Mopay-Session': token }) },
-      body: JSON.stringify({ confirm }),
+    const guarded = await fetch(app.origin + '/api/account/login', {
+      method: 'POST', headers: accountHeaders, body: JSON.stringify({ login: account.login, password: account.password }),
     });
-    assert.equal((await reset(undefined, true)).status, 401);
-    assert.equal((await reset(first.sessionToken, false)).status, 400);
-    assert.equal(snapshot(config.normalFile).years.length, 1);
-    assert.equal(snapshot(config.normalFile).subscriptions.length, 1);
-    assert.equal((await reset(first.sessionToken, true)).status, 200);
-    assert.equal(snapshot(config.normalFile).years.length, 0);
-    assert.equal(snapshot(config.normalFile).subscriptions.length, 0);
-    for (const token of [first.sessionToken, second.sessionToken]) {
-      const response = await fetch(app.origin + '/api/years', { headers: { 'X-Mopay-Session': token } });
-      assert.equal(response.status, 401);
-    }
-    assert.equal((await login(app, normalPin)).status, 200);
+    assert.equal(guarded.status, 503);
+    assert.equal((await guarded.json()).error, 'ENCRYPTION_KEY_MISMATCH');
+    const reset = await fetch(app.origin + '/api/encryption/reset', {
+      method: 'POST', headers: account.headers, body: JSON.stringify({ confirm: true }),
+    });
+    assert.equal(reset.status, 401);
+    assert.deepEqual(snapshot(config.normalFile), before);
+    await app.stop();
+    app = await start(root, 'false');
+    const headers = await recoverSession(app, account);
+    assert.equal((await fetch(app.origin + '/api/years', { headers })).status, 200);
+    assert.deepEqual(snapshot(config.normalFile), before);
   } finally {
     if (app) await app.stop();
     await fs.rm(root, { recursive: true, force: true });
@@ -273,7 +291,6 @@ test('key mismatch reset requires a session and confirmation and revokes existin
 
 test('startup upgrades an existing yearly Savings database and a restart retains the migrated goals', async () => {
   const { root, config } = await fixture();
-  await prepare(root);
   let app;
   try {
     const schema = await fs.readFile(path.join(root, 'schema.sql'), 'utf8');
@@ -291,10 +308,11 @@ test('startup upgrades an existing yearly Savings database and a restart retains
       db.prepare('INSERT INTO savings_items(id, goal_id, name, value) VALUES (?, ?, ?, ?)').run(17, 8, 'Synthetic withdrawal', encryptNumber(-25));
     } finally { db.close(); }
 
+    let account;
     for (let startup = 0; startup < 2; startup += 1) {
       app = await start(root, 'false');
-      const session = await login(app, normalPin);
-      const response = await fetch(app.origin + '/api/savings', { headers: { 'X-Mopay-Session': session.sessionToken } });
+      const headers = startup === 0 ? (account = await activateLegacy(root, app)).headers : await recoverSession(app, account);
+      const response = await fetch(app.origin + '/api/savings', { headers });
       assert.equal(response.status, 200);
       const { goals } = await response.json();
       assert.deepEqual(goals.map(({ id, targetValue, items }) => [id, targetValue, items.map(item => [item.id, item.value])]),

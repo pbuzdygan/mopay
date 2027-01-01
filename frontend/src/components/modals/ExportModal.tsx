@@ -4,6 +4,7 @@ import { ModalBase } from './ModalBase';
 import { useAppStore } from '../../store';
 import { Api, ApiError } from '../../api';
 import { Button, Callout, Icon } from '../ui';
+import { ConfirmIdentity } from '../account/AccountAccess';
 
 export function ExportModal(){
   const { modals, closeModal } = useAppStore();
@@ -15,6 +16,7 @@ export function ExportModal(){
   const [subscriptions, setSubscriptions] = useState(false);
   const canExport = Boolean(sel.length || savings || subscriptions);
   const [message, setMessage] = useState<null | { type: 'ok' | 'err'; text: string }>(null);
+  const [needsConfirmation, setNeedsConfirmation] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
@@ -24,6 +26,7 @@ export function ExportModal(){
       setSubscriptions(false);
       setMessage(null);
       setIsExporting(false);
+      setNeedsConfirmation(false);
     }
   }, [open]);
 
@@ -43,6 +46,10 @@ export function ExportModal(){
       await Api.exportWorkbook({ years: sel, savings, subscriptions });
       setMessage({ type: 'ok', text: 'Export completed.' });
     } catch (error) {
+      if (error instanceof ApiError && error.body?.error === 'REAUTH_REQUIRED') {
+        setNeedsConfirmation(true);
+        return;
+      }
       setMessage({ type: 'err', text: error instanceof ApiError ? error.message : 'Export failed. Please try again.' });
     } finally {
       setIsExporting(false);
@@ -86,6 +93,10 @@ export function ExportModal(){
             <Icon name="calendar-repeat" size="sm" /> Subscriptions
           </button>
         </div>
+        {needsConfirmation && <ConfirmIdentity onVerified={() => {
+          setNeedsConfirmation(false);
+          void doExport();
+        }} />}
         {message && (
           <Callout tone={message.type === 'ok' ? 'success' : 'danger'} role={message.type === 'ok' ? 'status' : 'alert'}>
             {message.text}
@@ -99,7 +110,7 @@ export function ExportModal(){
             <Button variant="ghost" onClick={() => closeModal('export')}>
               Close
             </Button>
-            <Button variant="primary" icon="table-export" disabled={!canExport} loading={isExporting} onClick={doExport}>
+            <Button variant="primary" icon="table-export" disabled={!canExport || needsConfirmation} loading={isExporting} onClick={doExport}>
               Export
             </Button>
           </span>

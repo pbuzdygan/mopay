@@ -32,8 +32,6 @@ test('Expenses grid render time with 200 entries', { timeout: 120000 }, async ()
     page.on('pageerror', error => errors.push(error.message));
     await page.addInitScript(() => {
       localStorage.setItem('year', '2026');
-      sessionStorage.setItem('pin-ok', '1');
-      sessionStorage.setItem('pin-token', 'synthetic-ui-test');
     });
     await page.route('**/*', route => {
       const url = new URL(route.request().url());
@@ -41,6 +39,7 @@ test('Expenses grid render time with 200 entries', { timeout: 120000 }, async ()
       if (!url.pathname.startsWith('/api/')) return serveAsset(route, url);
       const expense = url.searchParams.get('type') === 'expense';
       const responses = {
+        '/api/account/session': { id: 'fixture-user', login: 'fixture', role: 'user' },
         '/api/meta': { version: '1.6.3', channel: 'main', demo: false },
         '/api/encryption/status': { encryptionEnabled: false, keyMismatch: false },
         '/api/years': { years: [2026] },
@@ -53,7 +52,7 @@ test('Expenses grid render time with 200 entries', { timeout: 120000 }, async ()
       assert.ok(url.pathname in responses, `Unexpected API call: ${url.pathname}`);
       return route.fulfill({ json: responses[url.pathname] });
     });
-    await page.goto('http://mopay.test/');
+    await page.goto('https://mopay.test/');
     await ui.section(page, 'Expenses').waitFor();
 
     // Time from the tab click to the second frame after all 200 rows exist,

@@ -223,6 +223,13 @@ export const ui = {
   // Month card button; its name starts with the short month ("Jan: net …", "Oct: no activity").
   overviewMonth: (page, month) => ui.overviewCard(page, 'Month by month').getByRole('button', { name: new RegExp(`^${month}: `) }),
   demoBanner: (page) => page.getByRole('status').filter({ hasText: 'Demo mode' }),
+  async signIn(page) {
+    await page.getByLabel('Login', { exact: true }).fill('fixture');
+    await page.getByLabel('Password', { exact: true }).fill('Disposable only');
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByLabel('Authenticator or recovery code', { exact: true }).fill('123456');
+    await page.getByRole('button', { name: 'Verify and continue', exact: true }).click();
+  },
   pinDialog: (page) => page.getByRole('dialog', { name: 'Enter PIN', exact: true }),
   pinInput: (page) => page.getByLabel('PIN', { exact: true }),
   async unlock(page, pin) {

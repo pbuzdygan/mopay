@@ -4,8 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { config } from './runtimeConfig.js';
 import { checkFile, readState, reserveGeneration, DEMO_OWNER } from './demoState.js';
 import { seedDemo } from './demoSeed.js';
-import { migrateGlobalSavings } from './savingsMigration.js';
-import { migrateSubscriptionCurrencies } from './subscriptionMigration.js';
+import { prepareLedger } from './ledgerStorage.js';
 
 const dbFile = config.dbFile;
 const previousState = readState(config.stateFile);
@@ -56,10 +55,7 @@ if (Number.isFinite(busyTimeoutMs) && busyTimeoutMs >= 0) {
   db.pragma(`busy_timeout = ${Math.floor(busyTimeoutMs)}`);
 }
 
-const schema = fs.readFileSync(new URL('./schema.sql', import.meta.url), 'utf8');
-db.exec(schema);
-migrateGlobalSavings(db);
-migrateSubscriptionCurrencies(db, schema);
+if (!prepareLedger(db, { demo: config.demo })) throw new Error('Demo encryption key mismatch.');
 if (config.demo) seedDemo(db, demoState);
 
 export default db;

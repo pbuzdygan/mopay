@@ -105,7 +105,7 @@ export function TableView() {
   // Restore the current table's groups before paint, including cached tab/year switches.
   useLayoutEffect(() => {
     if (!year) return;
-    const key = `${useAppStore.getState().demo ? 'demo-' : ''}group-collapsed:${type}:${year}`;
+    const key = `${useAppStore.getState().account?.id ?? 'demo'}-group-collapsed:${type}:${year}`;
     try {
       const raw = localStorage.getItem(key);
       setCollapsedGroups(raw ? (JSON.parse(raw) as Record<string, boolean>) : {});
@@ -150,7 +150,7 @@ export function TableView() {
     setCollapsedGroups((prev) => {
       const next = { ...prev, [groupKey]: collapsed };
       try {
-        localStorage.setItem(`${useAppStore.getState().demo ? 'demo-' : ''}group-collapsed:${type}:${year}`, JSON.stringify(next));
+        localStorage.setItem(`${useAppStore.getState().account?.id ?? 'demo'}-group-collapsed:${type}:${year}`, JSON.stringify(next));
       } catch {}
       return next;
     });

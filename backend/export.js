@@ -1,5 +1,4 @@
 import ExcelJS from 'exceljs';
-import db from './db.js';
 import { decryptToNumber } from './encryption.js';
 
 import { serializeSubscription } from './subscriptions.js';
@@ -91,7 +90,7 @@ function styleSectionTitle(sheet, rowIndex, text) {
   cell.alignment = { vertical: 'middle' };
 }
 
-function renderEntriesSection(sheet, year, type, startRow) {
+function renderEntriesSection(db, ownerId, sheet, year, type, startRow) {
   const sectionRow = sheet.getRow(startRow);
   sectionRow.getCell(1).value = type === 'income' ? 'Incomes' : 'Expenses';
   styleTableRow(sectionRow, 'group');
@@ -104,11 +103,11 @@ function renderEntriesSection(sheet, year, type, startRow) {
     .prepare(
       `SELECT g.id, g.name, g.sort_index AS sortIndex
        FROM entry_groups g
-       JOIN years y ON y.id = g.year_id
-       WHERE y.year=? AND g.type=?
+       JOIN years y ON y.id = g.year_id AND y.owner_id = g.owner_id
+       WHERE y.owner_id = @ownerId AND y.year=? AND g.type=?
        ORDER BY g.sort_index, g.id`
     )
-    .all(year, type);
+    .all({ ownerId }, year, type);
 
   const rows = db
     .prepare(
@@ -116,22 +115,22 @@ function renderEntriesSection(sheet, year, type, startRow) {
               e.Jan, e.Feb, e.Mar, e.Apr, e.May, e.Jun, e.Jul, e.Aug, e.Sep, e.Oct, e.Nov, e."Dec" as Decm,
               g.sort_index AS groupSortIndex, g.id AS groupJoinId
        FROM entries e
-       JOIN years y ON e.year_id=y.id
-       LEFT JOIN entry_groups g ON g.id = e.group_id
-       WHERE y.year=? AND e.type=?
+       JOIN years y ON e.year_id=y.id AND y.owner_id = e.owner_id
+       LEFT JOIN entry_groups g ON g.id = e.group_id AND g.owner_id = e.owner_id
+       WHERE y.owner_id = @ownerId AND y.year=? AND e.type=?
        ORDER BY (e.group_id IS NULL) ASC, g.sort_index ASC, g.id ASC, e.sort_index ASC, e.id ASC`
     )
-    .all(year, type);
+    .all({ ownerId }, year, type);
 
   const tagRows = db
     .prepare(
       `SELECT t.entry_id as entryId, t.month, t.color, t.text
        FROM entry_tags t
-       JOIN entries e ON e.id = t.entry_id
-       JOIN years y ON y.id = e.year_id
-       WHERE y.year=? AND e.type=?`
+       JOIN entries e ON e.id = t.entry_id AND e.owner_id = t.owner_id
+       JOIN years y ON y.id = e.year_id AND y.owner_id = e.owner_id
+       WHERE y.owner_id = @ownerId AND y.year=? AND e.type=?`
     )
-    .all(year, type);
+    .all({ ownerId }, year, type);
 
   const tagsByEntry = new Map();
   for (const tag of tagRows) {
@@ -251,9 +250,9 @@ function addGlobalSheet(workbook, definition, rows) {
   }
 }
 
-function savingsRows() {
-  const goals = db.prepare('SELECT * FROM savings_goals ORDER BY sort_index, id').all();
-  const items = db.prepare('SELECT * FROM savings_items ORDER BY sort_index, id').all();
+function savingsRows(db, ownerId) {
+  const goals = db.prepare('SELECT * FROM savings_goals WHERE owner_id = @ownerId ORDER BY sort_index, id').all({ ownerId });
+  const items = db.prepare('SELECT * FROM savings_items WHERE owner_id = @ownerId ORDER BY sort_index, id').all({ ownerId });
   const itemsByGoal = new Map();
   for (const item of items) {
     if (!itemsByGoal.has(item.goal_id)) itemsByGoal.set(item.goal_id, []);
@@ -271,8 +270,8 @@ function savingsRows() {
   });
 }
 
-function subscriptionRows() {
-  return db.prepare('SELECT * FROM subscriptions ORDER BY id').all().map(row => {
+function subscriptionRows(db, ownerId) {
+  return db.prepare('SELECT * FROM subscriptions WHERE owner_id = @ownerId ORDER BY id').all({ ownerId }).map(row => {
     const item = serializeSubscription(row);
     return [item.name, item.kind, item.cycleMonths, item.startOn,
       item.priceMinor === null ? null : item.priceMinor / subscriptionPriceScale(item.currency), item.firstChargeOn,
@@ -280,23 +279,23 @@ function subscriptionRows() {
   });
 }
 
-function checkExportBudget(years, savings, subscriptions) {
+function checkExportBudget(db, ownerId, years, savings, subscriptions) {
   const ledgerCounts = db.prepare(`SELECT
-    (SELECT COUNT(*) FROM entries WHERE year_id=@id) AS entries,
-    (SELECT COUNT(*) FROM entry_groups WHERE year_id=@id) AS groups,
-    (SELECT COUNT(*) FROM entry_tags t JOIN entries e ON e.id=t.entry_id WHERE e.year_id=@id) AS tags`);
+    (SELECT COUNT(*) FROM entries WHERE owner_id = @ownerId AND year_id=@id) AS entries,
+    (SELECT COUNT(*) FROM entry_groups WHERE owner_id = @ownerId AND year_id=@id) AS groups,
+    (SELECT COUNT(*) FROM entry_tags t JOIN entries e ON e.id=t.entry_id AND e.owner_id=t.owner_id WHERE t.owner_id = @ownerId AND e.year_id=@id) AS tags`);
   let cells = 0;
   for (const { id } of years) {
-    const { entries, groups, tags } = ledgerCounts.get({ id });
+    const { entries, groups, tags } = ledgerCounts.get({ ownerId, id });
     // Include title and header cells, and reserve extra space for Excel notes.
     cells += 40 + entries * (MONTHS.length + 2) + groups + tags * 4;
   }
   if (savings) {
-    const { count } = db.prepare('SELECT (SELECT COUNT(*) FROM savings_goals) + (SELECT COUNT(*) FROM savings_items) AS count').get();
+    const { count } = db.prepare('SELECT (SELECT COUNT(*) FROM savings_goals WHERE owner_id = @ownerId) + (SELECT COUNT(*) FROM savings_items WHERE owner_id = @ownerId) AS count').get({ ownerId });
     cells += (count + 3) * GLOBAL_SHEETS.savings.headers.length;
   }
   if (subscriptions) {
-    const { count } = db.prepare('SELECT COUNT(*) AS count FROM subscriptions').get();
+    const { count } = db.prepare('SELECT COUNT(*) AS count FROM subscriptions WHERE owner_id = @ownerId').get({ ownerId });
     cells += (count + 3) * GLOBAL_SHEETS.subscriptions.headers.length;
   }
   if (cells > MAX_EXPORT_CELLS) {
@@ -304,10 +303,10 @@ function checkExportBudget(years, savings, subscriptions) {
   }
 }
 
-export const exportYearsToWorkbook = db.transaction((years, { savings = true, subscriptions = true } = {}) => {
-  const yearLookup = db.prepare('SELECT year, id FROM years WHERE year=?');
-  const selectedYears = years.map(year => yearLookup.get(year)).filter(Boolean);
-  checkExportBudget(selectedYears, savings, subscriptions);
+export const exportYearsToWorkbook = (db, ownerId, years, options) => db.transaction(({ savings = true, subscriptions = true } = {}) => {
+  const yearLookup = db.prepare('SELECT year, id FROM years WHERE owner_id = @ownerId AND year=?');
+  const selectedYears = years.map(year => yearLookup.get({ ownerId }, year)).filter(Boolean);
+  checkExportBudget(db, ownerId, selectedYears, savings, subscriptions);
   const workbook = new ExcelJS.Workbook();
 
   for (const { year } of selectedYears) {
@@ -324,8 +323,8 @@ export const exportYearsToWorkbook = db.transaction((years, { savings = true, su
     headCell.fill = fills.accent;
     headCell.border = buildBorder();
 
-    const expenseStart = renderEntriesSection(sheet, year, 'income', 3);
-    renderEntriesSection(sheet, year, 'expense', expenseStart);
+    const expenseStart = renderEntriesSection(db, ownerId, sheet, year, 'income', 3);
+    renderEntriesSection(db, ownerId, sheet, year, 'expense', expenseStart);
 
     sheet.columns = [
       { key: 'name', width: 24 },
@@ -334,11 +333,11 @@ export const exportYearsToWorkbook = db.transaction((years, { savings = true, su
     ];
   }
 
-  if (savings) addGlobalSheet(workbook, GLOBAL_SHEETS.savings, savingsRows());
-  if (subscriptions) addGlobalSheet(workbook, GLOBAL_SHEETS.subscriptions, subscriptionRows());
+  if (savings) addGlobalSheet(workbook, GLOBAL_SHEETS.savings, savingsRows(db, ownerId));
+  if (subscriptions) addGlobalSheet(workbook, GLOBAL_SHEETS.subscriptions, subscriptionRows(db, ownerId));
 
   return workbook;
-});
+})(options);
 
 export async function exportImportTemplateWorkbook() {
   const workbook = new ExcelJS.Workbook();

@@ -23,7 +23,7 @@ function readPositiveNumberEnv(key, fallback) {
   return parsed;
 }
 
-export function createSessionAuth() {
+export function createSessionAuth({ readToken = parseSessionToken } = {}) {
   const ttlMs = readPositiveNumberEnv('APP_SESSION_TTL_SECONDS', DEFAULT_TTL_SECONDS) * 1000;
   const maxAgeMs = readPositiveNumberEnv('APP_SESSION_MAX_AGE_SECONDS', DEFAULT_TTL_SECONDS) * 1000;
   const maxSessions = readPositiveNumberEnv('APP_SESSION_MAX_ACTIVE', 5000);
@@ -38,7 +38,7 @@ export function createSessionAuth() {
     nextCleanupAt = now + 60_000;
   };
 
-  const createSession = () => {
+  const createSession = (identity = {}) => {
     cleanup();
     if (sessions.size >= maxSessions) {
       const oldest = sessions.entries().next().value?.[0];
@@ -47,7 +47,7 @@ export function createSessionAuth() {
     const token = crypto.randomBytes(32).toString('base64url');
     const createdAt = Date.now();
     const deadline = createdAt + maxAgeMs;
-    sessions.set(token, { createdAt, deadline, expiresAt: Math.min(createdAt + ttlMs, deadline) });
+    sessions.set(token, { ...identity, createdAt, deadline, expiresAt: Math.min(createdAt + ttlMs, deadline) });
     return token;
   };
 
@@ -58,7 +58,7 @@ export function createSessionAuth() {
 
   const authorizeRequest = (req) => {
     cleanup();
-    const token = parseSessionToken(req);
+    const token = readToken(req);
     if (!token) {
       return { ok: false, error: 'AUTH_REQUIRED', token: null };
     }
@@ -87,8 +87,13 @@ export function createSessionAuth() {
     createSession,
     revokeSession,
     revokeAllSessions: () => sessions.clear(),
+    revokeAccountSessions: (accountId) => {
+      for (const [token, session] of sessions) {
+        if (session.accountId === accountId) sessions.delete(token);
+      }
+    },
     requireSession,
     authorizeRequest,
-    getTokenFromRequest: parseSessionToken,
+    getTokenFromRequest: readToken,
   };
 }

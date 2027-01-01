@@ -15,7 +15,7 @@
 - ✅ Responsive layout: sidebar and inspector on desktop, month list and bottom tabs on phones
 - ✅ Designed for self-hosting (Docker, docker-compose, reverse proxy friendly)
 - ✅ Secured with encryption key
-- ✅ PIN session protection for frontend and backend API
+- ✅ Individual accounts with MFA and private financial data
 - ✅ Tagging - tag month with color and text to quickly identify needed informations
 - ✅ Import - speedup on Mopay implementation by preparing data in excel and simply import entire year to mopay
 - ✅ Release status indicator with GitHub release check
@@ -70,7 +70,7 @@
 - **Inspector** next to the Expenses/Incomes grid: edit a month's value, the entry's name, group and comment, and its tag without leaving the table
 - Track **savings goals** and progress across years
 - **Entry groups** for better table organization in incomes and expenses
-- **PIN guard** built-in with backend API session protection via `X-Mopay-Session`
+- **Account security** with authenticator codes, recovery codes and revocable browser sessions
 - **Offline** mode (PWA, asset caching)
 - **Data encryption** - your incomes and expeneses values are secured with encryption key
 - **Tagging** on board - tag element with color and comment
@@ -115,7 +115,6 @@ services:
       # Optional storage owner (defaults to 1000:1000):
       # - PUID=1000
       # - PGID=1000
-      - APP_PIN=${APP_PIN:?Set a private 4-8 digit APP_PIN}
       - APP_ENC_KEY=${APP_ENC_KEY:?Set APP_ENC_KEY}
       - NODE_ENV=production
       # Use only behind one trusted reverse-proxy hop (for example Nginx Proxy Manager):
@@ -131,7 +130,7 @@ services:
 #      timeout: 5s
 #      retries: 5
 ```
-Set `APP_PIN` and `APP_ENC_KEY` in the Compose environment before starting the service. This example publishes only to the host loopback interface. For remote access, see [proxy and storage hardening](docs/CONFIGURATION.md#proxy-and-storage-hardening).
+Set `APP_ENC_KEY` in the Compose environment before starting the service. Then [create the administrator and, if upgrading, assign the existing database to its owner](docs/ACCOUNTS.md). This example publishes only to the host loopback interface. Serve remote access over HTTPS. See [proxy and storage hardening](docs/CONFIGURATION.md#proxy-and-storage-hardening).
 
 ### Generate Your APP_ENC_KEY
 
@@ -179,7 +178,7 @@ CI gates and their scope are documented in [Security](docs/SECURITY.md#automated
 
 Serve the UI and API through the same browser origin. See [browser security headers](docs/SECURITY.md#browser-security-headers) for CSP, framing protection, proxy requirements and PWA updates.
 
-- API JSON is parsed only after session authentication, except for the PIN endpoint, which has a `2 KB` limit. Normal authenticated API requests have a `64 KB` limit; authenticated import requests retain the `10 MB` limit. Export response size is unaffected.
+- API JSON is parsed only after session authentication, apart from the bounded account endpoints and demo login. Normal authenticated API requests have a `64 KB` limit; authenticated import requests retain the `10 MB` limit. Export response size is unaffected.
 - Mopay runs without root privileges, using UID/GID `1000:1000` by default. Set `PUID` and `PGID` in Compose to select another storage owner; see [storage ownership configuration](docs/CONFIGURATION.md#storage-ownership-uidgid).
 - Startup entrypoint repairs `/data` ownership, drops privileges to the selected UID/GID and checks database write access.
 - The runtime image uses existing Debian `setpriv` for privilege dropping and omits npm/Yarn and unused system SQLite. Dependencies are installed during build; run the service with `node server.js`. The reviewed Node 24.21.0 base is digest-pinned; available same-release Debian updates are applied during runtime build. See the [container assessment](docs/CONTAINER_SECURITY.md) for rebuild/scan commands and remaining vendor advisories.
@@ -209,6 +208,6 @@ If You like results of my efforts, feel free to show that by supporting me.
 
 ## Search shortcuts and mobile forms
 
-In Expenses, Incomes and Savings, press `/` or **Ctrl+K** (**Cmd+K** on macOS) to focus search when not editing another field. **Escape** clears search and leaves the field. Shortcuts do not move focus behind the PIN screen or an open dialog; Overview and Settings have no search. **Settings → Help** lists every keyboard shortcut, including table navigation, editing and Arrange mode.
+In Expenses, Incomes and Savings, press `/` or **Ctrl+K** (**Cmd+K** on macOS) to focus search when not editing another field. **Escape** clears search and leaves the field. Shortcuts do not move focus behind the sign-in screen or an open dialog; Overview and Settings have no search. **Settings → Help** lists every keyboard shortcut, including table navigation, editing and Arrange mode.
 
 Below 960 px MOPAY uses a mobile layout: a top bar with search behind an icon (the shortcuts open it) and an *Actions* menu, a bottom tab bar with Overview, Expenses, Incomes, Savings and More, and Expenses/Incomes as a month list whose entries open in a bottom sheet. Editable fields keep at least 16px text on small/touch screens to avoid small-text focus zoom; manual pinch zoom remains available. The layout was checked in Chromium mobile emulation at 320, 390 and 767 px and 900×400 landscape; real iOS/Safari keyboard behavior still needs a device check.

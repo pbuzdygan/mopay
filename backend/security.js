@@ -6,14 +6,15 @@ function readPositiveNumberEnv(key, fallback) {
   return parsed;
 }
 
-export function createPinAttemptGuard() {
-  const perMinuteLimit = readPositiveNumberEnv('APP_PIN_RATE_LIMIT_PER_MIN', 12);
-  const burstLimit = readPositiveNumberEnv('APP_PIN_RATE_LIMIT_BURST', 4);
-  const burstWindowMs = readPositiveNumberEnv('APP_PIN_RATE_LIMIT_BURST_WINDOW_MS', 10_000);
-  const lockThreshold = readPositiveNumberEnv('APP_PIN_LOCK_THRESHOLD', 6);
-  const baseLockMs = readPositiveNumberEnv('APP_PIN_LOCK_BASE_MS', 120_000);
-  const maxLockMs = readPositiveNumberEnv('APP_PIN_LOCK_MAX_MS', 1_800_000);
-  const maxTrackedIps = Math.max(1, Math.floor(readPositiveNumberEnv('APP_PIN_MAX_TRACKED_IPS', 10_000)));
+export function createPinAttemptGuard(prefix = 'APP_PIN', defaults = {}) {
+  const setting = (key, fallback) => readPositiveNumberEnv(`${prefix}_${key}`, fallback);
+  const perMinuteLimit = setting('RATE_LIMIT_PER_MIN', defaults.minute ?? 12);
+  const burstLimit = setting('RATE_LIMIT_BURST', defaults.burst ?? 4);
+  const burstWindowMs = setting('RATE_LIMIT_BURST_WINDOW_MS', 10_000);
+  const lockThreshold = setting('LOCK_THRESHOLD', 6);
+  const baseLockMs = setting('LOCK_BASE_MS', 120_000);
+  const maxLockMs = setting('LOCK_MAX_MS', 1_800_000);
+  const maxTrackedIps = Math.max(1, Math.floor(setting('MAX_TRACKED_IPS', 10_000)));
   const stateByIp = new Map();
   let nextCleanupAt = 0;
 
@@ -113,13 +114,15 @@ export function createPinAttemptGuard() {
   return { beforeVerify, onFailure, onSuccess };
 }
 
-export function createSecurityAudit({ webhooks = true } = {}) {
+export function createSecurityAudit({ webhooks = true, failureType = 'PIN_FAIL_THRESHOLD' } = {}) {
   const webhookUrl = webhooks ? process.env.SECURITY_WEBHOOK_URL || '' : '';
-  const alertThreshold = readPositiveNumberEnv('SECURITY_ALERT_PIN_FAIL_THRESHOLD', 20);
-  const alertWindowMs = readPositiveNumberEnv('SECURITY_ALERT_PIN_FAIL_WINDOW_MS', 10 * 60 * 1000);
+  const alertThreshold = readPositiveNumberEnv('SECURITY_ALERT_AUTH_FAIL_THRESHOLD',
+    readPositiveNumberEnv('SECURITY_ALERT_PIN_FAIL_THRESHOLD', 20));
+  const alertWindowMs = readPositiveNumberEnv('SECURITY_ALERT_AUTH_FAIL_WINDOW_MS',
+    readPositiveNumberEnv('SECURITY_ALERT_PIN_FAIL_WINDOW_MS', 10 * 60 * 1000));
   const alertCooldownMs = readPositiveNumberEnv('SECURITY_ALERT_COOLDOWN_MS', 15 * 60 * 1000);
   const maxTrackedIps = Math.max(1, Math.floor(readPositiveNumberEnv('APP_PIN_MAX_TRACKED_IPS', 10_000)));
-  const pinFailByIp = new Map();
+  const failureByIp = new Map();
   let nextCleanupAt = 0;
 
   const log = (event, payload = {}, level = 'warn') => {
@@ -155,47 +158,47 @@ export function createSecurityAudit({ webhooks = true } = {}) {
     }
   };
 
-  const trackPinFailure = (ip, payload = {}) => {
+  const trackFailure = (ip, payload = {}) => {
     const now = Date.now();
     if (now >= nextCleanupAt) {
-      for (const [trackedIp, trackedState] of pinFailByIp.entries()) {
+      for (const [trackedIp, trackedState] of failureByIp.entries()) {
         trackedState.timestamps = trackedState.timestamps.filter((ts) => now - ts <= alertWindowMs);
         if (trackedState.timestamps.length === 0 && now - trackedState.lastSeenAt > alertCooldownMs) {
-          pinFailByIp.delete(trackedIp);
+          failureByIp.delete(trackedIp);
         }
       }
       nextCleanupAt = now + 60_000;
     }
-    if (!pinFailByIp.has(ip) && pinFailByIp.size >= maxTrackedIps) {
+    if (!failureByIp.has(ip) && failureByIp.size >= maxTrackedIps) {
       let oldestIp = null;
       let oldestSeenAt = Infinity;
-      for (const [trackedIp, trackedState] of pinFailByIp.entries()) {
+      for (const [trackedIp, trackedState] of failureByIp.entries()) {
         if (trackedState.lastSeenAt < oldestSeenAt) {
           oldestIp = trackedIp;
           oldestSeenAt = trackedState.lastSeenAt;
         }
       }
-      if (oldestIp !== null) pinFailByIp.delete(oldestIp);
+      if (oldestIp !== null) failureByIp.delete(oldestIp);
     }
-    const state = pinFailByIp.get(ip) || { timestamps: [], lastAlertAt: 0, lastSeenAt: now };
+    const state = failureByIp.get(ip) || { timestamps: [], lastAlertAt: 0, lastSeenAt: now };
     state.timestamps = state.timestamps.filter((ts) => now - ts <= alertWindowMs);
     state.timestamps.push(now);
     state.lastSeenAt = now;
-    pinFailByIp.set(ip, state);
+    failureByIp.set(ip, state);
     if (state.timestamps.length < alertThreshold) return;
     if (now - state.lastAlertAt < alertCooldownMs) return;
     state.lastAlertAt = now;
     const alertPayload = {
       severity: 'high',
-      type: 'PIN_FAIL_THRESHOLD',
+      type: failureType,
       ip,
       count: state.timestamps.length,
       windowMs: alertWindowMs,
       ...payload,
     };
-    log('PIN_FAIL_THRESHOLD', alertPayload, 'error');
+    log(failureType, alertPayload, 'error');
     void sendWebhook(alertPayload);
   };
 
-  return { log, trackPinFailure };
+  return { log, trackFailure };
 }

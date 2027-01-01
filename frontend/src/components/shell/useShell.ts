@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Api } from '../../api';
+import { publishAccountChange } from '../account/AccountSettings';
 import { useAppStore, type Tab } from '../../store';
 
 export type Section = Tab;
@@ -124,6 +125,16 @@ export function useShellActions() {
   };
 
   const lockSession = () => {
+    if (!useAppStore.getState().demo) {
+      useAppStore.getState().setLockError(false);
+      void Api.account.logout().then(() => {
+        publishAccountChange();
+        window.location.reload();
+      }).catch(() => {
+        useAppStore.getState().setLockError(true);
+      });
+      return;
+    }
     void Api.logoutPin().catch(() => {});
     sessionStorage.removeItem('pin-token');
     sessionStorage.removeItem('pin-ok');
