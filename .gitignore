@@ -33,6 +33,9 @@ playwright/.cache/
 *.p12
 *.pfx
 
+# Source schema is tracked even when a global ignore excludes SQL dumps.
+!/backend/ledgerSchema.sql
+
 # Local runtime data and SQLite databases, including WAL/journal sidecars
 /data/
 *.db

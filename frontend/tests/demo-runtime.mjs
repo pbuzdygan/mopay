@@ -18,12 +18,12 @@ test('real demo dataset renders desktop/mobile Expenses, Incomes, Savings and Re
     await fs.symlink(path.join(backend, 'node_modules'), path.join(root, 'node_modules'));
     await fs.symlink(path.resolve(import.meta.dirname, '../dist'), path.join(root, 'public'));
     const source = await fs.readFile(path.join(root, 'server.js'), 'utf8');
-    await fs.writeFile(path.join(root, 'server.js'), source.replace('app.listen(PORT,', "const fixtureServer = app.listen(PORT, '127.0.0.1',").replace("console.log('Mopay app listening on :' + PORT);", "console.log('Fixture port: ' + fixtureServer.address().port);"));
+    await fs.writeFile(path.join(root, 'server.js'), source.replace('app.listen(PORT,', "app.listen(PORT, '127.0.0.1',"));
     child = spawn(process.execPath, ['server.js'], { cwd: root, env: { ...process.env, DB_FILE: path.join(root, 'mopay.sqlite'), APP_DEMO: 'true', APP_PIN: '', APP_ENC_KEY: randomBytes(32).toString('base64'), SECURITY_WEBHOOK_URL: '', PORT: '0' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let logs = '';
     child.stdout.on('data', value => { logs += value; }); child.stderr.on('data', value => { logs += value; });
-    for (let i = 0; i < 150 && child.exitCode === null && !logs.includes('Fixture port:'); i++) await new Promise(resolve => setTimeout(resolve, 20));
-    const port = logs.match(/Fixture port: (\d+)/)?.[1];
+    for (let i = 0; i < 150 && child.exitCode === null && !logs.includes('Mopay app listening on :'); i++) await new Promise(resolve => setTimeout(resolve, 20));
+    const port = logs.match(/Mopay app listening on :(\d+)/)?.[1];
     assert.ok(port, 'Isolated demo backend started');
     const origin = `http://127.0.0.1:${port}`;
     browser = await chromium.launch();

@@ -8,6 +8,7 @@ import { randomInt, randomBytes } from 'node:crypto';
 import { chromium, hooks, sectionControlsSelector, serveAsset, ui } from './ui-helpers.mjs';
 
 const layouts = {};
+const fixtureAccount = { id: 'fixture-user', login: 'fixture', role: 'user' };
 
 async function fixture(route) {
   const url = new URL(route.request().url());
@@ -16,6 +17,7 @@ async function fixture(route) {
     const income = url.searchParams.get('type') === 'income';
     const responses = {
       '/api/years': { years: [2025, 2026] },
+      '/api/account/session': fixtureAccount,
       '/api/meta': { version: '1.6.3', channel: 'main', demo: false },
       '/api/encryption/status': { encryptionEnabled: false, keyMismatch: false },
       '/api/entries': { entries: [{ id: income ? 2 : 1, name: income ? 'Test salary' : 'Test groceries', groupId: 10, sort_index: 0, Jan: 100, comment: 'Synthetic fixture' }] },
@@ -99,7 +101,7 @@ async function capture(page, name) {
 
 for (const mobile of [false, true]) {
   for (const theme of ['light', 'dark']) {
-    test(`${mobile ? 'mobile' : 'desktop'} ${theme}: PIN denial, monotonic unlock and reload`, async () => {
+    test(`${mobile ? 'mobile' : 'desktop'} ${theme}: demo PIN denial, monotonic unlock and reload`, async () => {
       const browser = await chromium.launch();
       try {
         const page = await browser.newPage({
@@ -127,6 +129,9 @@ for (const mobile of [false, true]) {
         let expired = false;
         await page.route('**/*', async route => {
           const url = new URL(route.request().url());
+          if (url.hostname === 'mopay.test' && url.pathname === '/api/meta') {
+            return route.fulfill({ json: { version: '2.2.0', demo: true, demoPin: '1234' } });
+          }
           if (url.hostname === 'mopay.test' && url.pathname === '/api/pin/verify') {
             const valid = route.request().postDataJSON().pin === pin;
             return route.fulfill({ status: valid ? 200 : 401, json: valid ? { ok: true, sessionToken: token } : { ok: false } });
@@ -141,10 +146,10 @@ for (const mobile of [false, true]) {
           return fixture(route);
         });
         await page.addInitScript(({ theme }) => {
-          localStorage.setItem('year', '2026');
+          localStorage.setItem('account:fixture-user:year', '2026');
           localStorage.setItem('theme', JSON.stringify(theme));
         }, { theme });
-        await page.goto('http://mopay.test/');
+        await page.goto('https://mopay.test/');
         await ui.pinInput(page).waitFor();
         await page.reload();
         await ui.pinInput(page).waitFor();
@@ -223,13 +228,11 @@ for (const mobile of [false, true]) {
         });
         await page.route('**/*', fixture);
         await page.addInitScript(({ theme, viewMode }) => {
-          localStorage.setItem('year', '2026');
+          localStorage.setItem('account:fixture-user:year', '2026');
           localStorage.setItem('theme', JSON.stringify(theme));
           localStorage.setItem('viewMode', JSON.stringify(viewMode));
-          sessionStorage.setItem('pin-ok', '1');
-          sessionStorage.setItem('pin-token', 'synthetic-ui-test');
         }, { theme, viewMode });
-        await page.goto('http://mopay.test/');
+        await page.goto('https://mopay.test/');
         await ui.annualTotals(page).waitFor();
         assert.equal(await ui.currentSection(page), 'Overview', 'App starts on Overview (plan D1)');
         await ui.openSection(page, 'Expenses');
@@ -262,7 +265,7 @@ for (const mobile of [false, true]) {
         }
         await page.evaluate(() => {
           // An empty uncached table also renders the Ungrouped placeholder.
-          localStorage.setItem('group-collapsed:expense:2025', JSON.stringify({ 'g:10': true, ungrouped: true }));
+          localStorage.setItem('fixture-user-group-collapsed:expense:2025', JSON.stringify({ 'g:10': true, ungrouped: true }));
         });
         for (const year of ['2025', '2026']) {
           await ui.openYearSwitch(page);
@@ -412,12 +415,13 @@ for (const mobile of [false, true]) {
         let metadataFails = true;
         let validToken = '';
         const writes = [];
+        let signedIn = false;
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
         await page.addInitScript(({ theme }) => {
           localStorage.setItem('theme', JSON.stringify(theme));
           if (!localStorage.getItem('demo-fixture-initialized')) {
-            localStorage.setItem('year', '2025');
+            localStorage.setItem('account:fixture-user:year', '2025');
             localStorage.setItem('tab', JSON.stringify('expenses'));
             localStorage.setItem('demo-fixture-initialized', 'true');
             sessionStorage.setItem('pin-token', 'expired-normal-token');
@@ -436,12 +440,24 @@ for (const mobile of [false, true]) {
             if (ok) validToken = demo ? 'demo-fixture-token' : 'normal-fixture-token';
             return route.fulfill({ status: ok ? 200 : 401, json: ok ? { ok: true, sessionToken: validToken } : { ok: false } });
           }
-          if (url.pathname !== '/api/encryption/status' && route.request().headers()['x-mopay-session'] !== validToken) return route.fulfill({ status: 401, json: { error: 'INVALID_SESSION' } });
+          if (!demo && url.pathname === '/api/account/session') {
+            return route.fulfill({ status: signedIn ? 200 : 401, json: signedIn ? fixtureAccount : { error: 'AUTH_REQUIRED' } });
+          }
+          if (!demo && url.pathname === '/api/account/login') {
+            return route.fulfill({ json: { challenge: 'fixture-challenge' } });
+          }
+          if (!demo && url.pathname === '/api/account/login/verify') {
+            signedIn = true;
+            return route.fulfill({ json: fixtureAccount });
+          }
+          if (demo && url.pathname !== '/api/encryption/status' && route.request().headers()['x-mopay-session'] !== validToken) {
+            return route.fulfill({ status: 401, json: { error: 'INVALID_SESSION' } });
+          }
           if (route.request().method() !== 'GET') writes.push(url.pathname);
           if (url.pathname === '/api/entries') return route.fulfill({ json: { entries: [{ id: 1, name: demo ? 'Demo groceries' : 'Private groceries', groupId: 10, sort_index: 0, Jan: 100, comment: 'Synthetic fixture' }] } });
           return fixture(route);
         });
-        await page.goto('http://mopay.test/');
+        await page.goto('https://mopay.test/');
         await page.getByText('Could not load application mode.', { exact: false }).waitFor();
         assert.equal(await ui.newButton(page).count(), 0);
         assert.equal(await page.getByText('Demo PIN:', { exact: false }).count(), 0);
@@ -497,10 +513,10 @@ for (const mobile of [false, true]) {
         await capture(page, `${mobile ? 'mobile' : 'desktop'}-${theme}-demo-table`);
         demo = false; validToken = '';
         await page.reload();
-        await ui.pinInput(page).waitFor();
+        await page.getByRole('heading', { name: 'Sign in to MoPay' }).waitFor();
         assert.equal(await ui.demoBanner(page).count(), 0);
         assert.equal(await page.getByText('Demo groceries', { exact: true }).count(), 0);
-        await ui.unlock(page, '87654321');
+        await ui.signIn(page);
         await ui.openSection(page, 'Expenses');
         await page.getByText('Private groceries', { exact: true }).waitFor();
         assert.equal(await ui.workingYear(page), 'Working year 2025');

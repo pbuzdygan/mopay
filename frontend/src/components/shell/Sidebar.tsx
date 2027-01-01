@@ -4,7 +4,8 @@ import { useAppStore } from '../../store';
 import { formatCurrencyWhole } from '../../utils/currency';
 import { MONTHS } from '../../utils/months';
 import { buildReleaseInfo } from '../../utils/release';
-import { Icon, Segmented } from '../ui';
+import { Icon } from '../ui';
+import { SidebarSession } from './SidebarSession';
 import { YearSwitch } from './YearSwitch';
 import { SECTIONS, useShellActions, useYears, type Section } from './useShell';
 
@@ -55,8 +56,6 @@ export function SidebarVersion() {
 export function Sidebar() {
   const year = useAppStore((s) => s.year);
   const setYear = useAppStore((s) => s.setYear);
-  const theme = useAppStore((s) => s.theme);
-  const setTheme = useAppStore((s) => s.setTheme);
   const settingsOpen = useAppStore((s) => s.settingsOpen);
   const openSettings = useAppStore((s) => s.openSettings);
   const { years } = useYears();
@@ -93,21 +92,7 @@ export function Sidebar() {
           <Icon name="settings" />
           <span className="sidebar-item-label">Settings</span>
         </button>
-        <button type="button" className="sidebar-item" onClick={lockSession}>
-          <Icon name="lock" />
-          <span className="sidebar-item-label">Lock session</span>
-        </button>
-        <Segmented
-          label="Theme"
-          className="sidebar-theme"
-          iconOnly
-          value={theme}
-          onChange={setTheme}
-          options={[
-            { value: 'light', label: 'Light theme', icon: 'sun' },
-            { value: 'dark', label: 'Dark theme', icon: 'moon-stars' },
-          ]}
-        />
+        <SidebarSession onSignOut={lockSession} />
         <SidebarVersion />
       </div>
     </aside>

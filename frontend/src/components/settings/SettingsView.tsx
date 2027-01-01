@@ -6,6 +6,7 @@ import { buildReleaseInfo, formatVersionLabel, REPO_SLUG } from '../../utils/rel
 import { useShellActions, useYears } from '../shell/useShell';
 import { Button, Callout, Icon, Input, Segmented, Select, Switch } from '../ui';
 import { KeyboardShortcuts } from './KeyboardShortcuts';
+import { AccountSettings } from '../account/AccountSettings';
 
 // Settings page (plan Phase 7, D7: view state, not a persisted tab). Replaces
 // the Settings and Year operations dialogs and the data menu. Each section is
@@ -14,7 +15,7 @@ import { KeyboardShortcuts } from './KeyboardShortcuts';
 
 const SECTIONS = [
   { id: 'display', label: 'Display', Content: DisplaySection },
-  { id: 'security', label: 'Security', Content: SecuritySection },
+  { id: 'account', label: 'Account', Content: AccountSection },
   { id: 'years', label: 'Years', Content: YearsSection },
   { id: 'data', label: 'Import & export', Content: DataSection },
   { id: 'about', label: 'About', Content: AboutSection },
@@ -140,8 +141,9 @@ function DisplaySection() {
   );
 }
 
-function SecuritySection() {
+function AccountSection() {
   const { lockSession } = useShellActions();
+  const demo = useAppStore(state => state.demo);
   const status = useQuery({ queryKey: ['encryption-status'], queryFn: Api.encryption.status });
   const data = status.data as { encryptionEnabled?: boolean; keyMismatch?: boolean } | undefined;
   const encryption = status.isError
@@ -155,8 +157,9 @@ function SecuritySection() {
     : { tone: 'muted', icon: 'shield', text: 'Not enabled' };
 
   return (
-    <Section id="security" title="Security">
-      <Row title="Lock session" description="Ends the current session. The PIN is required to open MOPAY again.">
+    <Section id="account" title="Account">
+      {!demo && <div className="prefs-row is-stack"><AccountSettings /></div>}
+      <Row title="Lock session" description={demo ? "Ends your demo session." : "Ends the current session on this browser."}>
         {() => <Button icon="lock" onClick={lockSession}>Lock now</Button>}
       </Row>
       <Row title="Encryption" description="Monetary values are stored encrypted with the server key.">

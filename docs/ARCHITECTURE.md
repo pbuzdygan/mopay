@@ -12,7 +12,7 @@ Core capabilities implemented in the current codebase:
 - month-level tags with color and note
 - savings goals with nested savings items
 - XLSX export and XLSX import based on a strict template
-- PIN-based access control backed by short-lived session tokens
+- account sign-in with MFA and revocable browser sessions
 - application-level encryption for monetary data
 - PWA frontend with offline-capable assets
 - release metadata and update indicator in the UI
@@ -29,7 +29,7 @@ The same backend process:
 
 - initializes schema and migrations
 - validates encryption state
-- stores and verifies PIN data
+- handles individual accounts and authenticator enrollment
 - exposes REST endpoints under `/api`
 - serves the SPA shell for all non-API routes
 
@@ -119,7 +119,7 @@ At startup, the backend also:
 - runs tag migration
 - runs grouping migration
 - performs orphan cleanup for inconsistent legacy rows
-- initializes encrypted PIN storage
+- migrates existing financial rows into an owner-scoped schema
 
 ### 5.2 Encryption
 
@@ -130,46 +130,22 @@ Encrypted scope:
 - entry monthly values
 - `savings_goals.target_value`
 - `savings_items.value`
-- stored PIN hash record in `meta`
+- authenticator seeds in the account registry
 
 Behavior:
 
 - `APP_ENC_KEY` is mandatory
 - the backend stores a fingerprint of the active key
 - if the key fingerprint changes, data endpoints are blocked with HTTP `409`
-- the frontend displays a dedicated mismatch modal and can trigger a destructive reset flow
+- the frontend shows the key mismatch and directs the user to the instance operator
 
 ### 5.3 Authentication and Session Model
 
-MOPAY does not use user accounts. Access is protected by one application PIN.
+Normal mode uses a password and an authenticator or single-use recovery code. A host command creates the first administrator. The administrator provisions users and manages access. Financial API requests resolve the account from a revocable browser session. Every query is scoped to the owner's records, with composite foreign keys enforcing ownership across related rows. The account registry and financial data share `DB_FILE`.
 
-Current flow:
+Sessions are kept in process, expire on idle and absolute deadlines, and use an HttpOnly Secure cookie in production. Financial writes also require a same-origin request header. The API limits authentication attempts per account and IP address and records security events.
 
-1. Frontend submits PIN to `POST /api/pin/verify`
-2. Backend verifies the PIN against an encrypted scrypt-based record in `meta`
-3. Backend issues an in-memory session token
-4. Frontend sends the token via `X-Mopay-Session`
-5. `/api` routes are protected except a small public allowlist
-
-Session implementation details:
-
-- session storage is in-memory only
-- expiration is sliding
-- session metadata stores IP and user-agent
-- restart clears all sessions
-
-### 5.4 Security Controls
-
-[`backend/security.js`](.../backend/security.js) implements:
-
-- per-IP request throttling for PIN verification
-- burst protection
-- escalating lockout after repeated failures
-- optional webhook alerts after high failure volume
-- structured security logging
-
-CORS is disabled unless `CORS_ALLOWED_ORIGINS` is configured.
-When enabled, only explicitly allowed origins can call the API cross-origin.
+Public demo mode uses a separate database and PIN session. `CORS_ALLOWED_ORIGINS` applies to demo mode. See [account setup and upgrades](ACCOUNTS.md).
 
 ### 5.5 Import/Export
 
@@ -194,7 +170,7 @@ Major endpoint groups:
 - metadata and health
   - `GET /health`
   - `GET /api/meta`
-- PIN/session
+- accounts and sessions
   - `POST /api/pin/verify`
   - `POST /api/pin/logout`
 - years
@@ -231,10 +207,9 @@ Major endpoint groups:
   - `GET /api/import/template`
   - `POST /api/import/validate`
   - `POST /api/import`
-- encryption status/reset
+- encryption status
   - `GET /api/encryption/status`
   - `POST /api/encryption/notice-ack`
-  - `POST /api/encryption/reset`
 
 ## 7. Frontend
 
@@ -281,7 +256,7 @@ Examples of Zustand-managed state:
 - Settings page visibility, the month of the mobile month list and a pending Overview month request (not persisted)
 - table density and search query
 - edit mode (Arrange or Remove) and the remove selection
-- PIN session flag
+- authenticated account or demo session
 - modal visibility
 - release channel/version metadata
 - group-total display preference
@@ -311,7 +286,7 @@ Default container/runtime assumptions:
 
 - internal port: `8010`
 - persistent database path typically mounted under `/data`
-- runtime env vars include `DB_FILE`, `APP_PIN`, `APP_ENC_KEY`, `APP_VERSION`, `APP_CHANNEL`, `APP_REPO`
+- runtime env vars include `DB_FILE`, `APP_ENC_KEY`, `APP_VERSION`, `APP_CHANNEL`, `APP_REPO`
 
 ## 9. Current Architectural Constraints
 

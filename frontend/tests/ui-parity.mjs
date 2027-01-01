@@ -37,6 +37,8 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
       { id: 210, name: 'Holiday', targetValue: null, sortIndex: 2, items: [] },
     ],
   };
+  let signedIn = true;
+  const fixtureAccount = { id: 'fixture-user', login: 'fixture', role: 'user' };
   const writes = [];
   const failures = [];
   const allEntries = () => [...state.entries.expense, ...state.entries.income];
@@ -60,6 +62,7 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
     const ok = (json = { ok: true }) => route.fulfill({ json });
     const id = Number(path.split('/').at(-1));
     if (method === 'GET') {
+      if (path === '/api/account/session') return signedIn ? ok(fixtureAccount) : route.fulfill({ status: 401, json: { error: 'AUTH_REQUIRED' } });
       if (path === '/api/meta') return ok({ version: '1.6.3', channel: 'main', demo: false });
       if (path === '/api/encryption/status') return ok(encryption);
       if (path === '/api/years') return ok({ years: state.years });
@@ -120,12 +123,16 @@ function createApi({ encryption = { encryptionEnabled: false, keyMismatch: false
       state.groups[body.type].push(group);
       return ok({ id: group.id });
     }
-    if (method === 'POST' && path === '/api/pin/logout') return ok();
-    if (method === 'POST' && path === '/api/pin/verify') {
-      const valid = body.pin === '24681357';
-      return route.fulfill({ status: valid ? 200 : 401, json: valid ? { ok: true, sessionToken: 'synthetic-session-token' } : { ok: false } });
+    if (method === 'POST' && path === '/api/account/logout') {
+      signedIn = false;
+      return ok();
     }
-    if (method === 'POST' && (path === '/api/encryption/notice-ack' || path === '/api/encryption/reset')) return ok();
+    if (method === 'POST' && path === '/api/account/login') return ok({ challenge: 'fixture' });
+    if (method === 'POST' && path === '/api/account/login/verify') {
+      signedIn = true;
+      return ok(fixtureAccount);
+    }
+    if (method === 'POST' && path === '/api/encryption/notice-ack') return ok();
     if (method === 'POST' && path === '/api/years') { state.years = [...state.years, body.year].sort(); return ok(); }
     if (method === 'POST' && path === '/api/subscriptions') {
       const newId = nextId++;
@@ -288,10 +295,8 @@ async function openApp({ mobile, width, theme, encryption, years, subscriptions,
         window.cspViolations.push(`${event.effectiveDirective}: ${event.blockedURI}`);
       });
       if (!sessionStorage.getItem('parity-initialized')) {
-        localStorage.setItem('year', '2026');
+        localStorage.setItem('account:fixture-user:year', '2026');
         localStorage.setItem('theme', JSON.stringify(theme));
-        sessionStorage.setItem('pin-ok', '1');
-        sessionStorage.setItem('pin-token', 'synthetic-ui-test');
         sessionStorage.setItem('parity-initialized', '1');
       }
     }, { theme });
@@ -301,7 +306,7 @@ async function openApp({ mobile, width, theme, encryption, years, subscriptions,
       if (url.hostname !== 'mopay.test') return route.fulfill({ json: [] });
       return url.pathname.startsWith('/api/') ? api.handle(route, url) : serveAsset(route, url);
     });
-    await page.goto('http://mopay.test/');
+    await page.goto('https://mopay.test/');
     // The app always starts on Overview (plan D1); most scenarios then open a section.
     if (years?.length === 0) await page.getByText('Create a year to see income and expense reports.').waitFor();
     else await ui.annualTotals(page).waitFor();
@@ -659,7 +664,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     await page.getByText('Gifts', { exact: true }).waitFor();
     await ui.collapseGroup(page).last().click();
     await page.getByText('Gifts', { exact: true }).waitFor({ state: 'hidden' });
-    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('group-collapsed:expense:2026'))), { ungrouped: true });
+    assert.deepEqual(JSON.parse(await page.evaluate(() => localStorage.getItem('fixture-user-group-collapsed:expense:2026'))), { ungrouped: true });
     await ui.expandGroup(page).click();
     await page.getByText('Gifts', { exact: true }).waitFor();
 
@@ -1646,13 +1651,14 @@ for (const mobile of [false, true]) {
       assert.equal(await search.getByRole('rowheader').first().textContent(), '/ or Ctrl+K or ⌘+K');
       await help.getByRole('row', { name: 'Shift + Enter or double-click Open the inspector on the month', exact: true }).waitFor();
       // F34: Security shows the encryption state and locks the session.
-      const security = await ui.showSettingsSection(page, 'Security');
+      const security = await ui.showSettingsSection(page, 'Account');
       await security.getByText('Not enabled', { exact: true }).waitFor();
       await security.getByRole('button', { name: 'Lock now', exact: true }).click();
-      w = await expectWrite(api, w, 'POST', '/api/pin/logout', {});
-      await ui.pinDialog(page).waitFor();
-      await ui.unlock(page, '24681357');
-      w = await expectWrite(api, w, 'POST', '/api/pin/verify', { pin: '24681357' });
+      w = await expectWrite(api, w, 'POST', '/api/account/logout', {});
+      await page.getByRole('heading', { name: 'Sign in to MoPay' }).waitFor();
+      await ui.signIn(page);
+      w = await expectWrite(api, w, 'POST', '/api/account/login', { login: 'fixture', password: 'Disposable only' });
+      w = await expectWrite(api, w, 'POST', '/api/account/login/verify', { challenge: 'fixture', code: '123456', trustBrowser: false });
       // D7: Settings is not persisted; unlocking and reloading open Overview.
       await ui.annualTotals(page).waitFor();
       assert.equal(await ui.currentSection(page), 'Overview');
@@ -1680,7 +1686,7 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     assert.deepEqual(errors, []);
   }));
 
-  test(`${label}: encryption key mismatch blocks the app until reset (F38)`, () => openApp({ ...context, encryption: { encryptionEnabled: true, keyMismatch: true }, section: null }, async ({ page, api, errors }) => {
+  test(`${label}: encryption key mismatch preserves data and offers sign-out (F38)`, () => openApp({ ...context, encryption: { encryptionEnabled: true, keyMismatch: true }, section: null }, async ({ page, api, errors }) => {
     let w = 0;
     const mismatch = ui.dialog(page, 'Encryption key mismatch');
     await mismatch.waitFor();
@@ -1690,22 +1696,11 @@ for (const context of [{ mobile: false, theme: 'light' }, { mobile: true, theme:
     assert.equal(await mismatch.isVisible(), true, 'Escape does not dismiss the mismatch dialog');
     assert.equal(await ui.dialog(page, 'Your data has been encrypted').count(), 0);
     await screenshot(page, `${name}-encryption-mismatch`);
-    // Reset needs confirmation; Cancel returns without a request.
-    await mismatch.getByRole('button', { name: 'Reset all data and start fresh', exact: true }).click();
-    await mismatch.getByText('Confirm reset. All years, entries, savings and subscriptions will be permanently deleted.', { exact: true }).waitFor();
-    await mismatch.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await mismatch.getByText('Ask the server operator', { exact: false }).waitFor();
     await expectNoWrite(api, w);
-    // A failed reset is shown; success reloads the page (not exercised here).
-    api.failNext('POST', /^\/api\/encryption\/reset$/);
-    await mismatch.getByRole('button', { name: 'Reset all data and start fresh', exact: true }).click();
-    const confirmReset = mismatch.getByRole('button', { name: 'Confirm reset', exact: true });
-    assert.equal(await confirmReset.isEnabled(), false);
-    await mismatch.getByLabel('PIN', { exact: true }).fill('24681357');
-    await confirmReset.click();
-    w = await expectWrite(api, w, 'POST', '/api/pin/verify', { pin: '24681357' });
-    w = await expectWrite(api, w, 'POST', '/api/encryption/reset', { confirm: true });
-    await mismatch.getByText('Synthetic failure', { exact: true }).waitFor();
-    await mismatch.waitFor();
+    await mismatch.getByRole('button', { name: 'Sign out', exact: true }).click();
+    await expectWrite(api, w, 'POST', '/api/account/logout', {});
+    await page.getByRole('heading', { name: 'Sign in to MoPay' }).waitFor();
     assert.deepEqual(errors, []);
   }));
 }
@@ -1965,14 +1960,12 @@ for (const theme of ['light', 'dark']) {
     await page.keyboard.press('Enter');
     await expectText(page.getByRole('heading', { level: 1 }), /^Expenses 2025$/);
     assert.equal(await yearSwitch.getAttribute('aria-label'), 'Working year 2025');
-    assert.equal(await page.evaluate(() => localStorage.getItem('year')), '2025');
+    assert.equal(await page.evaluate(() => localStorage.getItem('account:fixture-user:year')), '2025');
 
-    // Theme segment.
-    const other = theme === 'light' ? 'Dark theme' : 'Light theme';
-    await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: other }).click();
-    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), theme === 'light' ? 'dark' : 'light');
-    assert.equal(await page.getByRole('button', { name: other }).getAttribute('aria-pressed'), 'true');
-    await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: theme === 'light' ? 'Light theme' : 'Dark theme' }).click();
+    const other = theme === 'light' ? 'dark' : 'light';
+    await page.getByRole('button', { name: `Switch to ${other} theme` }).click();
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.theme), other);
+    await page.getByRole('button', { name: `Switch to ${theme} theme` }).click();
     await screenshot(page, `desktop-${theme}-shell`);
     // Settings is a page in the sidebar footer (plan Phase 7); the former Data group is gone.
     for (const removed of ['Year operations', 'Import data', 'Export data']) {
@@ -1988,12 +1981,13 @@ for (const theme of ['light', 'dark']) {
     assert.equal(await ui.settingsButton(page).getAttribute('aria-current'), null);
 
     // Lock and unlock: always back to Overview, year selection kept (D1).
-    await page.getByRole('button', { name: 'Lock session', exact: true }).click();
-    w = await expectWrite(api, w, 'POST', '/api/pin/logout', {});
-    await ui.pinDialog(page).waitFor();
-    await ui.unlock(page, '24681357');
-    w = await expectWrite(api, w, 'POST', '/api/pin/verify', { pin: '24681357' });
-    await ui.pinDialog(page).waitFor({ state: 'detached' });
+    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+    w = await expectWrite(api, w, 'POST', '/api/account/logout', {});
+    await page.getByRole('heading', { name: 'Sign in to MoPay' }).waitFor();
+    await ui.signIn(page);
+    w = await expectWrite(api, w, 'POST', '/api/account/login', { login: 'fixture', password: 'Disposable only' });
+      w = await expectWrite(api, w, 'POST', '/api/account/login/verify', { challenge: 'fixture', code: '123456', trustBrowser: false });
+    await page.getByRole('heading', { name: 'Sign in to MoPay' }).waitFor({ state: 'detached' });
     await expectText(page.getByRole('heading', { level: 1 }), /^Overview 2025$/);
     assert.equal(await ui.currentSection(page), 'Overview');
     assert.deepEqual(errors, []);
@@ -2100,7 +2094,7 @@ test('mobile light: tab bar, More sheet, search and actions (F01–F03, F34, F35
   // F02/F35: working year and theme in the More sheet.
   await ui.selectYear(page, 2025);
   assert.equal(await ui.workingYear(page), 'Working year 2025');
-  assert.equal(await page.evaluate(() => localStorage.getItem('year')), '2025');
+  assert.equal(await page.evaluate(() => localStorage.getItem('account:fixture-user:year')), '2025');
   await expectText(page.getByRole('heading', { level: 1 }), /^Overview 2025$/);
   await ui.selectYear(page, 2026);
   await ui.openMore(page);
@@ -2155,10 +2149,11 @@ test('mobile light: tab bar, More sheet, search and actions (F01–F03, F34, F35
 
   // F34: Lock session from More; unlocking opens Overview.
   await ui.lockSession(page);
-  w = await expectWrite(api, w, 'POST', '/api/pin/logout', {});
-  await ui.pinDialog(page).waitFor();
-  await ui.unlock(page, '24681357');
-  w = await expectWrite(api, w, 'POST', '/api/pin/verify', { pin: '24681357' });
+  w = await expectWrite(api, w, 'POST', '/api/account/logout', {});
+  await page.getByRole('heading', { name: 'Sign in to MoPay' }).waitFor();
+  await ui.signIn(page);
+  w = await expectWrite(api, w, 'POST', '/api/account/login', { login: 'fixture', password: 'Disposable only' });
+      w = await expectWrite(api, w, 'POST', '/api/account/login/verify', { challenge: 'fixture', code: '123456', trustBrowser: false });
   await ui.annualTotals(page).waitFor();
   assert.equal(await ui.currentSection(page), 'Overview');
   assert.deepEqual(errors, []);

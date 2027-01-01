@@ -26,6 +26,10 @@ async function serverFixture() {
       res.writeHead(200, { 'Content-Type': 'application/javascript' });
       return res.end(`window.violations=[]; document.addEventListener('securitypolicyviolation', e => window.violations.push(e.effectiveDirective)); window.allowedScript=true; try { eval('window.evalExecuted=true'); } catch { window.evalBlocked=true; } fetch('https://forbidden.test/leak').catch(() => {});`);
     }
+    if (pathname === '/api/account/session') {
+      res.writeHead(401, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify({ error: 'AUTH_REQUIRED' }));
+    }
     if (pathname.startsWith('/api/')) {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
       return res.end(JSON.stringify(pathname === '/api/meta' ? { version: '1.6.3', channel: 'main', demo: false } : { encryptionEnabled: false, keyMismatch: false }));
@@ -92,7 +96,7 @@ test('CSP permits production PWA registration, controlled reload and offline doc
       document.addEventListener('securitypolicyviolation', e => window.violations.push(e.effectiveDirective));
     });
     await page.goto(origin);
-    await ui.pinInput(page).waitFor();
+    await page.getByLabel('Login', { exact: true }).waitFor();
     await page.evaluate(async () => {
       const response = await fetch('https://api.github.com/repos/pbuzdygan/mopay/releases?per_page=30');
       if (!response.ok) throw new Error('Mock release request failed');
@@ -102,7 +106,7 @@ test('CSP permits production PWA registration, controlled reload and offline doc
     await page.evaluate(async () => { await navigator.serviceWorker.ready; });
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
     await page.reload();
-    await ui.pinInput(page).waitFor();
+    await page.getByLabel('Login', { exact: true }).waitFor();
     assert.deepEqual(await page.evaluate(() => window.violations), []);
     await context.setOffline(true);
     const response = await page.reload();
@@ -110,13 +114,13 @@ test('CSP permits production PWA registration, controlled reload and offline doc
     assert.equal(response.headers()['content-security-policy'], browserSecurityHeaders['Content-Security-Policy']);
     // Assets work offline, but runtime mode is NetworkOnly and must be confirmed online.
     await page.getByText('Could not load application mode.', { exact: false }).waitFor();
-    assert.equal(await ui.pinInput(page).count(), 0);
+    assert.equal(await page.getByLabel('Login', { exact: true }).count(), 0);
     assert.deepEqual(await page.evaluate(() => window.violations), []);
     assert.deepEqual(errors, []);
     // Download blob navigation is intentionally allowed without enabling blob scripts/workers.
     await context.setOffline(false);
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
-    await ui.pinInput(page).waitFor();
+    await page.getByLabel('Login', { exact: true }).waitFor();
     const download = page.waitForEvent('download');
     await page.evaluate(() => {
       const anchor = document.createElement('a');

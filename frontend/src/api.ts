@@ -1,4 +1,4 @@
-import { useAppStore } from './store';
+import { useAppStore, type AccountSession } from './store';
 import type { SubscriptionData, SubscriptionInput } from './components/subscriptions/model';
 
 const BASE = (import.meta as any).env.VITE_API_BASE || '';
@@ -16,16 +16,20 @@ export class ApiError extends Error {
 }
 
 function authHeaders() {
-  const token = sessionStorage.getItem('pin-token');
+  const { account, demo } = useAppStore.getState();
+  const token = demo !== false ? sessionStorage.getItem('pin-token') : null;
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (demo === false) headers['X-Mopay-Request'] = '1';
+  if (account) headers['X-Mopay-Account'] = account.id;
   if (token) headers['X-Mopay-Session'] = token;
   return headers;
 }
 
 export async function api(path: string, init?: RequestInit) {
+  const current = useAppStore.getState().account;
   const res = await fetch(`${BASE}${path}`, {
-    headers: { ...authHeaders(), ...(init?.headers as Record<string, string> | undefined) },
     ...init,
+    headers: { ...authHeaders(), ...(init?.headers as Record<string, string> | undefined) },
   });
   const retryAfterRaw = res.headers.get('retry-after');
   const retryAfterSeconds = retryAfterRaw ? Number(retryAfterRaw) : null;
@@ -35,7 +39,10 @@ export async function api(path: string, init?: RequestInit) {
     if (res.status === 401 && path !== '/api/pin/verify' && path !== '/api/pin/logout') {
       sessionStorage.removeItem('pin-token');
       sessionStorage.removeItem('pin-ok');
-      useAppStore.getState().setPinSession(false);
+      if (current && body?.error === 'AUTH_REQUIRED' && useAppStore.getState().account === current) {
+        useAppStore.getState().setAccount(null);
+      }
+      if (useAppStore.getState().demo) useAppStore.getState().setPinSession(false);
     }
     const message = typeof body === 'string'
       ? body
@@ -48,7 +55,50 @@ export const savingsQueryKey = ['savings'] as const;
 export type WorkbookCollection = 'savings' | 'subscriptions';
 export type CollectionImportMode = 'skip' | 'append' | 'replace';
 
+const accountRequest = (path: string, body: object, method = 'POST') =>
+  api(`/api/account${path}`, { method, body: JSON.stringify(body) });
+type ActivatedAccount = AccountSession & { recoveryCodes: string[] };
+export type RecoveryMode = 'mfa' | 'password' | 'full';
+export type AuthenticatorSetup = { challenge: string; secret: string; qrCode: string };
+
 export const Api = {
+  account: {
+    session: (): Promise<AccountSession> => api('/api/account/session'),
+    login: (login: string, password: string): Promise<AccountSession | { challenge: string; canTrustBrowser?: boolean }> =>
+      accountRequest('/login', { login, password }),
+    verify: (challenge: string, code: string, trustBrowser: boolean): Promise<AccountSession> =>
+      accountRequest('/login/verify', { challenge, code, trustBrowser }),
+    forgetTrustedBrowsers: () => accountRequest('/trusted-browsers', {}, 'DELETE'),
+    activate: (login: string, activationCode: string, password: string): Promise<AuthenticatorSetup> =>
+      accountRequest('/activate', { login, activationCode, password }),
+    recover: (login: string, recoveryCode: string, mode: RecoveryMode, password: string):
+      Promise<{ challenge: string; secret?: string; qrCode?: string }> =>
+      accountRequest('/recover', { login, recoveryCode, mode, password }),
+    verifyRecovery: (challenge: string, code: string): Promise<ActivatedAccount> =>
+      accountRequest('/recover/verify', { challenge, code }),
+    issueRecovery: (id: string, mode: Exclude<RecoveryMode, 'full'>):
+      Promise<{ login: string; code: string; expiresAt: number; mode: RecoveryMode }> =>
+      accountRequest(`/users/${id}/recovery`, { mode }),
+    verifyActivation: (challenge: string, code: string): Promise<ActivatedAccount> =>
+      accountRequest('/activate/verify', { challenge, code }),
+    logout: () => accountRequest('/logout', {}),
+    reauthenticate: (password: string, code: string, deleteAccountId?: string) => accountRequest('/reauthenticate', { password, code, deleteAccountId }),
+    changePassword: (password: string) => accountRequest('/password', { password }),
+    beginMfa: (): Promise<AuthenticatorSetup> => accountRequest('/mfa', {}),
+    changeMfa: (challenge: string, code: string): Promise<{ recoveryCodes: string[] }> =>
+      accountRequest('/mfa/verify', { challenge, code }),
+    remove: (confirm: string) => accountRequest('/session', { confirm }, 'DELETE'),
+    users: (): Promise<{
+      legacyAvailable: boolean;
+      users: Array<{ id: string; login: string; status: string; lastLoginAt: number | null }>;
+      events: Array<{ id: number; login: string | null; recordedAt: number; event: string }>;
+    }> => api('/api/account/users'),
+    create: (login: string) => accountRequest('/users', { login }),
+    deleteUser: (id: string) => accountRequest(`/users/${id}`, {}, 'DELETE'),
+    claimLegacy: (id: string) => accountRequest(`/users/${id}/claim-legacy`, {}),
+    renew: (id: string) => accountRequest(`/users/${id}/activation`, {}),
+    access: (id: string, action: 'block' | 'unblock' | 'revoke') => accountRequest(`/users/${id}/access`, { action }),
+  },
   meta: () => api('/api/meta'),
   verifyPin: (pin: string) => api('/api/pin/verify', { method: 'POST', body: JSON.stringify({ pin }) }),
   logoutPin: () => api('/api/pin/logout', { method: 'POST', body: JSON.stringify({}) }),
@@ -95,7 +145,6 @@ export const Api = {
   encryption: {
     status: () => api('/api/encryption/status'),
     noticeAck: () => api('/api/encryption/notice-ack', { method: 'POST', body: JSON.stringify({}) }),
-    resetData: () => api('/api/encryption/reset', { method: 'POST', body: JSON.stringify({ confirm: true }) }),
   },
   tags: {
     list: (year: number) => api(`/api/tags?year=${year}`),
@@ -116,7 +165,10 @@ export const Api = {
         throw new ApiError(body.message, res.status, null, body);
       }
     }
-    if (!res.ok) throw new Error('Export failed');
+    if (!res.ok) {
+      const body = res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+      throw new ApiError(body?.message || 'Export failed', res.status, null, body);
+    }
     const blob = await res.blob(); const url = URL.createObjectURL(blob); const a = document.createElement('a');
     a.href = url; a.download = 'mopay_export.xlsx'; a.click(); URL.revokeObjectURL(url);
   },
