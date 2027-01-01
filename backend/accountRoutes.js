@@ -53,7 +53,14 @@ export function createAccountAccess(db, { audit, removeFinance, provisionFinance
     const token = readCookie(req, trustCookie);
     return token ? digestToken(token) : null;
   };
-  const auth = createSessionAuth({ readToken: cookieToken });
+  const auth = createSessionAuth({
+    readToken: cookieToken,
+    validateSession(req, session) {
+      const tab = req.get('X-Mopay-Tab');
+      return Boolean(tab && /^[A-Za-z0-9_-]{43}$/.test(tab) &&
+        timingSafeEqual(Buffer.from(digestToken(tab), 'hex'), session.tabHash));
+    },
+  });
   const challenges = new Map();
   const networkLimits = createPinAttemptGuard('APP_ACCOUNT', { burst: 12, minute: 30 });
   const accountLimits = createPinAttemptGuard('APP_ACCOUNT', { burst: 12, minute: 30 });
@@ -76,7 +83,15 @@ export function createAccountAccess(db, { audit, removeFinance, provisionFinance
 
   const markLogin = db.prepare('UPDATE accounts SET last_login_at = ? WHERE id = ?');
   const cookieLogin = (res, account, verifiedAt = Date.now(), mfaRecoveryUntil = 0) => {
-    res.cookie(cookie, auth.createSession({ accountId: account.id, version: account.access_version, verifiedAt, mfaRecoveryUntil }), cookieOptions);
+    const tab = randomBytes(32).toString('base64url');
+    // Keep the cookie HttpOnly. Its separate tab proof is issued only on sign-in or rotation.
+    const sessionToken = auth.createSession({
+      accountId: account.id, version: account.access_version, verifiedAt, mfaRecoveryUntil,
+      tabHash: Buffer.from(digestToken(tab), 'hex'),
+    });
+    auth.revokeSession(cookieToken(res.req));
+    res.cookie(cookie, sessionToken, cookieOptions);
+    res.set('X-Mopay-Tab', tab);
   };
 
   const findTrust = db.prepare(`SELECT 1 FROM account_trusted_browsers
@@ -438,10 +453,12 @@ export function createAccountAccess(db, { audit, removeFinance, provisionFinance
 
   router.post('/logout', (req, res) => {
     const session = auth.authorizeRequest(req);
-    if (session.ok && req.get('X-Mopay-Account') !== session.session.accountId) {
+    // Unknown or expired cookies may be cleared, but a live session requires its tab proof.
+    if ((cookieToken(req) && !session.token) ||
+        (session.ok && req.get('X-Mopay-Account') !== session.session.accountId)) {
       return res.status(401).json({ error: 'AUTH_REQUIRED' });
     }
-    auth.revokeSession(cookieToken(req));
+    auth.revokeSession(session.token);
     res.clearCookie(cookie, cookieOptions);
     res.json({ ok: true });
   });

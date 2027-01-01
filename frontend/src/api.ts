@@ -1,6 +1,7 @@
 import { useAppStore, type AccountSession } from './store';
 import type { SubscriptionData, SubscriptionInput } from './components/subscriptions/model';
 
+const tabStorageKey = 'mopay-tab';
 const BASE = (import.meta as any).env.VITE_API_BASE || '';
 export class ApiError extends Error {
   status: number;
@@ -21,15 +22,18 @@ function authHeaders() {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (demo === false) headers['X-Mopay-Request'] = '1';
   if (account) headers['X-Mopay-Account'] = account.id;
+  const tab = demo !== true ? sessionStorage.getItem(tabStorageKey) : null;
+  if (tab) headers['X-Mopay-Tab'] = tab;
   if (token) headers['X-Mopay-Session'] = token;
   return headers;
 }
 
 export async function api(path: string, init?: RequestInit) {
   const current = useAppStore.getState().account;
+  const headers = authHeaders();
   const res = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { ...authHeaders(), ...(init?.headers as Record<string, string> | undefined) },
+    headers: { ...headers, ...(init?.headers as Record<string, string> | undefined) },
   });
   const retryAfterRaw = res.headers.get('retry-after');
   const retryAfterSeconds = retryAfterRaw ? Number(retryAfterRaw) : null;
@@ -39,8 +43,10 @@ export async function api(path: string, init?: RequestInit) {
     if (res.status === 401 && path !== '/api/pin/verify' && path !== '/api/pin/logout') {
       sessionStorage.removeItem('pin-token');
       sessionStorage.removeItem('pin-ok');
-      if (current && body?.error === 'AUTH_REQUIRED' && useAppStore.getState().account === current) {
-        useAppStore.getState().setAccount(null);
+      if (body?.error === 'AUTH_REQUIRED' && useAppStore.getState().account === current &&
+          sessionStorage.getItem(tabStorageKey) === (headers['X-Mopay-Tab'] ?? null)) {
+        sessionStorage.removeItem(tabStorageKey);
+        if (current) useAppStore.getState().setAccount(null);
       }
       if (useAppStore.getState().demo) useAppStore.getState().setPinSession(false);
     }
@@ -48,6 +54,13 @@ export async function api(path: string, init?: RequestInit) {
       ? body
       : body?.message || body?.error || `API request failed (${res.status})`;
     throw new ApiError(message, res.status, Number.isFinite(retryAfterSeconds ?? NaN) ? retryAfterSeconds : null, body);
+  }
+  const tab = res.headers.get('X-Mopay-Tab');
+  if (path.startsWith('/api/account/') && tab && /^[A-Za-z0-9_-]{43}$/.test(tab)) {
+    sessionStorage.setItem(tabStorageKey, tab);
+  }
+  if (path === '/api/account/logout' || (path === '/api/account/session' && init?.method === 'DELETE')) {
+    sessionStorage.removeItem(tabStorageKey);
   }
   return body;
 }

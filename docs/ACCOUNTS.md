@@ -16,6 +16,8 @@ The administrator uses **User accounts** to create a login and shares the activa
 
 Serve MoPay and its API at one HTTPS address. To test from the server with a loopback port, open `http://localhost:8010`. Use HTTPS for a LAN address. The sign-in page explains the requirement before sending credentials. Session cookies on production builds are Secure, HttpOnly and SameSite Strict. The loopback development mode uses a local session cookie. Signing out or blocking an account invalidates its session on the server. An account login or recent identity confirmation is required for XLSX export. Authenticator replacement and account deletion require explicit identity confirmation.
 
+A MoPay sign-in belongs to the current tab. Reloading that tab keeps the session while it is valid. Opening MoPay in a fresh tab, including after closing the previous tab, requires signing in again. Some browsers copy the tab’s session data when duplicating or restoring a tab. Use **Sign out** before leaving a shared device to end the session immediately. A successful sign-in replaces the previous session in the same browser profile.
+
 Users can select **Trust this browser for 7 days** when signing in with an authenticator code. On that browser the password is still required, and the seven-day limit runs from the original confirmation. Use **Settings → Account → Forget trusted browsers** to remove trust for all browsers on the account. Password or authenticator changes and administrative session revocation also remove trust. A trusted-browser sign-in still requires fresh identity confirmation for sensitive actions such as XLSX export and account deletion.
 
 ## Recover access to an account

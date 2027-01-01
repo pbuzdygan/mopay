@@ -18,7 +18,7 @@ const require = createRequire(new URL('../package.json', import.meta.url));
 const Database = require('better-sqlite3');
 const ExcelJS = require('exceljs');
 const JSZip = require('jszip');
-let root, child, db, origin, token, accountId, accountEnv;
+let root, child, db, origin, token, tabProof, accountId, accountEnv;
 let logs = '';
 let entryId, targetGroupId, incomeGroupId, otherYearGroupId, goalId;
 const delay = (ms) => new Promise(resolve => setTimeout(resolve, ms));
@@ -27,6 +27,7 @@ async function request(endpoint, { method = 'GET', body, raw, auth = true } = {}
   const headers = { 'X-Mopay-Request': '1' };
   if (auth && token) {
     headers.Cookie = token;
+    headers['X-Mopay-Tab'] = tabProof;
     headers['X-Mopay-Account'] = accountId;
   }
   if (body !== undefined || raw !== undefined) headers['Content-Type'] = 'application/json';
@@ -166,6 +167,7 @@ export const exportImportTemplateWorkbook = (...args) => workbook('exportImportT
   });
   assert.equal(verified.status, 200);
   token = verified.headers.get('set-cookie').split(';')[0];
+  tabProof = verified.headers.get('x-mopay-tab');
   accountId = (await verified.json()).id;
   assert.ok(token);
   db = new Database(accountEnv.DB_FILE);
@@ -190,7 +192,35 @@ after(async () => {
     await exited;
   }
   if (root) await fs.rm(root, { recursive: true, force: true });
+  if (tabProof) assert.ok(!logs.includes(tabProof), 'Tab proofs are absent from server logs');
   if (token) assert.ok(!logs.includes(token), 'Session tokens are absent from server logs');
+});
+
+test('account sessions require the matching tab proof and session cookie', async () => {
+  const headers = { 'X-Mopay-Request': '1', 'X-Mopay-Account': accountId };
+  const withoutProof = { ...headers, Cookie: token };
+  const wrongProof = { ...withoutProof, 'X-Mopay-Tab': randomBytes(32).toString('base64url') };
+  const withoutCookie = { ...headers, 'X-Mopay-Tab': tabProof };
+  for (const candidate of [withoutProof, wrongProof, withoutCookie]) {
+    for (const endpoint of ['/api/account/session', '/api/years']) {
+      const response = await fetch(origin + endpoint, { headers: candidate });
+      assert.equal(response.status, 401);
+      assert.equal(response.headers.get('x-mopay-tab'), null);
+      await response.json();
+    }
+  }
+  const logout = await fetch(origin + '/api/account/logout', { method: 'POST', headers: withoutProof });
+  assert.equal(logout.status, 401);
+  assert.equal(logout.headers.get('set-cookie'), null);
+  await logout.json();
+  assert.equal((await json('/api/account/session')).status, 200);
+
+  const staleLogout = await fetch(origin + '/api/account/logout', {
+    method: 'POST', headers: { ...headers, Cookie: token.replace(/=.*/, '=stale') },
+  });
+  assert.equal(staleLogout.status, 200);
+  assert.match(staleLogout.headers.get('set-cookie'), /Expires=Thu, 01 Jan 1970/);
+  await staleLogout.json();
 });
 
 test('protected changed routes deny anonymous requests before parsing', async () => {
@@ -1046,7 +1076,7 @@ test('account activation, MFA, revocation and XLSX replacement respect the accou
     const response = await fetch(origin + endpoint, {
       method,
       headers: {
-        'X-Mopay-Request': '1', 'X-Mopay-Account': session.id, Cookie: session.cookie,
+        'X-Mopay-Request': '1', 'X-Mopay-Account': session.id, Cookie: session.cookie, 'X-Mopay-Tab': session.tabProof,
         'Content-Type': 'application/json', ...extraHeaders,
       },
       body: body === undefined ? undefined : JSON.stringify(body),
@@ -1065,7 +1095,7 @@ test('account activation, MFA, revocation and XLSX replacement respect the accou
     assert.match(setCookie, /HttpOnly/);
     assert.match(setCookie, /Secure/);
     assert.match(setCookie, /SameSite=Strict/);
-    return { ...await finish.json(), cookie: setCookie.split(';')[0], challenge, password, secret };
+    return { ...await finish.json(), cookie: setCookie.split(';')[0], tabProof: finish.headers.get('x-mopay-tab'), challenge, password, secret };
   }
 
   const bootstrap = execFileSync(process.execPath, ['account-admin.js', 'bootstrap', 'operator'], {
@@ -1114,7 +1144,7 @@ test('account activation, MFA, revocation and XLSX replacement respect the accou
   const download = await fetch(origin + '/api/export', {
     method: 'POST',
     headers: {
-      Cookie: other.cookie, 'X-Mopay-Account': other.id, 'X-Mopay-Request': '1',
+      Cookie: other.cookie, 'X-Mopay-Tab': other.tabProof, 'X-Mopay-Account': other.id, 'X-Mopay-Request': '1',
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ years: [], savings: true, subscriptions: false }),
@@ -1135,7 +1165,7 @@ test('account activation, MFA, revocation and XLSX replacement respect the accou
   })).status, 401, 'Previously consumed TOTP time step is rejected');
   const loginFinish = await anonymous('/api/account/login/verify', { challenge, code: other.recoveryCodes[0] });
   assert.equal(loginFinish.status, 200);
-  const secondSession = { ...other, cookie: loginFinish.headers.get('set-cookie').split(';')[0] };
+  const secondSession = { ...other, cookie: loginFinish.headers.get('set-cookie').split(';')[0], tabProof: loginFinish.headers.get('x-mopay-tab') };
   assert.equal((await accountCall(admin, `/api/account/users/${other.id}/access`, 'POST', { action: 'block' })).status, 200);
   assert.equal((await accountCall(other, '/api/years')).status, 401);
   assert.equal((await accountCall(secondSession, '/api/years')).status, 401);
@@ -1150,7 +1180,7 @@ test('account activation, MFA, revocation and XLSX replacement respect the accou
   })).status, 401, 'Consumed recovery codes cannot be reused');
   const finalLogin = await anonymous('/api/account/login/verify', { challenge: nextChallenge, code: other.recoveryCodes[1] });
   assert.equal(finalLogin.status, 200);
-  const lastSession = { ...other, cookie: finalLogin.headers.get('set-cookie').split(';')[0] };
+  const lastSession = { ...other, cookie: finalLogin.headers.get('set-cookie').split(';')[0], tabProof: finalLogin.headers.get('x-mopay-tab') };
   assert.equal((await accountCall(lastSession, '/api/account/session', 'DELETE', { confirm: other.login })).status, 403);
   assert.equal((await accountCall(lastSession, '/api/account/reauthenticate', 'POST', {
     password: other.password, code: other.recoveryCodes[2],
@@ -1169,7 +1199,7 @@ test('host recovery preserves the account and ledger, and the last backup code g
     method: 'POST',
     headers: {
       'X-Mopay-Request': '1', 'Content-Type': 'application/json',
-      ...(session && { Cookie: session.cookie, 'X-Mopay-Account': session.id }),
+      ...(session && { Cookie: session.cookie, 'X-Mopay-Tab': session.tabProof, 'X-Mopay-Account': session.id }),
     },
     body: JSON.stringify(body),
   });
@@ -1215,7 +1245,8 @@ test('host recovery preserves the account and ledger, and the last backup code g
   });
   assert.equal(signedIn.status, 200);
   token = signedIn.headers.get('set-cookie').split(';')[0];
-  const session = { id: accountId, cookie: token };
+  tabProof = signedIn.headers.get('x-mopay-tab');
+  const session = { id: accountId, cookie: token, tabProof };
   assert.ok((await json('/api/years')).body.years.includes(1999));
   assert.equal((await post('/password', { password }, session)).status, 403);
   const replacement = await post('/mfa', {}, session);

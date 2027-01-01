@@ -141,7 +141,7 @@ Behavior:
 
 ### 5.3 Authentication and Session Model
 
-Normal mode uses a password and an authenticator or single-use recovery code. A host command creates the first administrator. The administrator provisions users and manages access. Financial API requests resolve the account from a revocable browser session. Every query is scoped to the owner's records, with composite foreign keys enforcing ownership across related rows. The account registry and financial data share `DB_FILE`.
+Normal mode uses a password and an authenticator or single-use recovery code. A host command creates the first administrator. The administrator provisions users and manages access. Authenticated API requests require both the HttpOnly session cookie and a matching `X-Mopay-Tab` header. The API issues the tab credential at sign-in or session rotation, the client stores it in `sessionStorage`, and the server keeps its hash in the in-memory session. The seven-day trusted-browser cookie can satisfy MFA after password verification for user accounts. Every query is scoped to the owner's records, with composite foreign keys enforcing ownership across related rows. The account registry and financial data share `DB_FILE`.
 
 Sessions are kept in process, expire on idle and absolute deadlines, and use an HttpOnly Secure cookie in production. Financial writes also require a same-origin request header. The API limits authentication attempts per account and IP address and records security events.
 

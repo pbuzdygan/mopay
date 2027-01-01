@@ -51,7 +51,10 @@ try {
   assert.equal(verified.status, 200);
   const account = await verified.json();
   const normalHeaders = {
-    ...accountHeaders, 'X-Mopay-Account': account.id, Cookie: verified.headers.get('set-cookie').split(';')[0],
+    ...accountHeaders,
+    'X-Mopay-Account': account.id,
+    Cookie: verified.headers.get('set-cookie').split(';')[0],
+    'X-Mopay-Tab': verified.headers.get('x-mopay-tab'),
   };
   assert.deepEqual((await (await call('/api/years', null, 'GET', undefined, normalHeaders)).json()).years, [2020]);
   await stop();
